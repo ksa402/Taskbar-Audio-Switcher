@@ -17,7 +17,7 @@ SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=lowest
 ArchitecturesInstallIn64BitMode=x64compatible
-CloseApplications=yes
+CloseApplications=no
 UninstallDisplayIcon={app}\{#AppExeName}
 
 [Tasks]
@@ -36,3 +36,45 @@ Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName}"; Flags: nowait
 [UninstallRun]
 Filename: "taskkill.exe"; Parameters: "/F /IM {#AppExeName}"; Flags: runhidden waituntilterminated
 Filename: "powershell.exe"; Parameters: "-NoProfile -WindowStyle Hidden -Command ""Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'TaskbarAudioSwitcher' -ErrorAction SilentlyContinue"""; Flags: runhidden waituntilterminated
+
+[Code]
+// The app's host window is message-only, so Setup's automatic "close applications" step cannot
+// reach it. Ask it to close here, and end the process only if it is still running afterwards.
+const
+  MessageOnlyParent = $FFFFFFFD;  // HWND_MESSAGE
+  CloseMessage = $0010;           // WM_CLOSE
+
+function FindWindowEx(Parent, After: HWND; ClassName, WindowName: String): HWND;
+  external 'FindWindowExW@user32.dll stdcall';
+
+function AppWindow(): HWND;
+begin
+  Result := FindWindowEx(MessageOnlyParent, 0, 'AudioSwitcherHostWnd', '{#AppName}');
+end;
+
+procedure QuitRunningApp();
+var
+  Wnd: HWND;
+  Tries, Code: Integer;
+begin
+  Wnd := AppWindow();
+  if Wnd <> 0 then
+  begin
+    PostMessage(Wnd, CloseMessage, 0, 0);
+    Tries := 0;
+    while (AppWindow() <> 0) and (Tries < 30) do
+    begin
+      Sleep(100);
+      Tries := Tries + 1;
+    end;
+    Sleep(500);
+  end;
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExeName}', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Sleep(300);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+    QuitRunningApp();
+end;
