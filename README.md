@@ -2,6 +2,12 @@
 
 A lightweight, native Win32 C++ taskbar widget for Windows 10 & Windows 11 that lets you pin your favorite **Speakers (Output)** and **Microphones (Input)** directly onto the taskbar and switch the Windows default device with **a single click**.
 
+## Screenshots
+
+| Taskbar Widget | Device Picker & Custom Labels |
+| :---: | :---: |
+| ![Taskbar Widget](docs/taskbar.png) | ![Device Picker](docs/picker.png) |
+
 ## Idea & Features
 
 - **One-Click Default Switching**:
