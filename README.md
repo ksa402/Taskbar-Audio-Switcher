@@ -30,7 +30,7 @@ A lightweight, native Win32 C++ taskbar widget for Windows 10 & Windows 11 that 
 
 ## Usage
 
-1. Download **`AudioSwitcher-Setup-1.0.0.exe`** (recommended installer — adds Start Menu shortcut, optional autostart & uninstaller) or `AudioSwitcher-Portable-Not-Recommended.exe` from [Releases](../../releases) and run it.
+1. Download **`AudioSwitcher-Setup-<version>.exe`** (recommended installer — adds Start Menu shortcut, optional autostart & uninstaller) or `AudioSwitcher-Portable-Not-Recommended.exe` from the [latest release](../../releases/latest) and run it.
 
 > [!NOTE]
 > **Windows SmartScreen Notice:** Because this is a free open-source app without a paid Code Signing certificate, Windows may show *"Windows protected your PC"* on first run. Click **More info** → **Run anyway** to proceed. You can also inspect and build the full source code yourself using `build.bat`.
