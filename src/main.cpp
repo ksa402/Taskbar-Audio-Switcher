@@ -1,4 +1,4 @@
-#include <windows.h>
+﻿#include <windows.h>
 #include <commctrl.h>
 #include <objbase.h>
 #include <shellapi.h>
@@ -180,8 +180,8 @@ void ShowContextMenu(POINT pt) {
             SetAutostart(!AutostartEnabled());
             break;
         case ID_CHECK_UPDATES:
-            updater::CheckAsync(g_hwnd, WM_UPDATE_RESULT, L"Sohaib-alk/Taskbar-Audio-Switcher",
-                                kSettingsKey, 1, 0, 0, 3, true);
+            updater::CheckAsync(g_hwnd, WM_UPDATE_RESULT, L"ksa402/Taskbar-Audio-Switcher",
+                                kSettingsKey, 1, 0, 1, 3, true);
             break;
         case ID_LANG_EN:
             g_lang = AppLang::English;
@@ -251,8 +251,8 @@ LRESULT CALLBACK HostProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     widget::Reposition();
                 }
             } else if (wp == TIMER_UPDATE_CHECK) {
-                updater::CheckAsync(h, WM_UPDATE_RESULT, L"Sohaib-alk/Taskbar-Audio-Switcher",
-                                    kSettingsKey, 1, 0, 0, 3, false);
+                updater::CheckAsync(h, WM_UPDATE_RESULT, L"ksa402/Taskbar-Audio-Switcher",
+                                    kSettingsKey, 1, 0, 1, 3, false);
             }
             return 0;
         case WM_DESTROY:
@@ -314,8 +314,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     SetTimer(g_hwnd, TIMER_REPOSITION, 2000, nullptr);
     SetTimer(g_hwnd, TIMER_UPDATE_CHECK, 24 * 60 * 60 * 1000, nullptr);
-    updater::CheckAsync(g_hwnd, WM_UPDATE_RESULT, L"Sohaib-alk/Taskbar-Audio-Switcher",
-                        kSettingsKey, 1, 0, 0, 3, false);
+    updater::CheckAsync(g_hwnd, WM_UPDATE_RESULT, L"ksa402/Taskbar-Audio-Switcher",
+                        kSettingsKey, 1, 0, 1, 3, false);
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0)) {
