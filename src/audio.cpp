@@ -2,6 +2,7 @@
 
 #include <initguid.h>
 #include <mmdeviceapi.h>
+#include <audioclient.h>
 #include <endpointvolume.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <algorithm>
@@ -50,6 +51,8 @@ std::mutex g_mu;
 std::vector<AudioDevice> g_devices;
 IMMDeviceEnumerator* g_enum = nullptr;
 IAudioMeterInformation* g_micMeter = nullptr;
+IAudioClient* g_micClient = nullptr;
+IAudioCaptureClient* g_micCapture = nullptr;
 std::wstring g_micMeterId;
 HWND g_notifyWnd = nullptr;
 UINT g_changeMsg = 0;
@@ -362,13 +365,28 @@ std::wstring DisplayLabel(const AudioDevice& dev) {
     return DefaultShortLabel(dev.name);
 }
 
-void ReleaseMicMeter() {
-    std::lock_guard<std::mutex> lk(g_mu);
+void ReleaseMicMeterUnlocked() {
+    if (g_micClient) {
+        g_micClient->Stop();
+    }
+    if (g_micCapture) {
+        g_micCapture->Release();
+        g_micCapture = nullptr;
+    }
+    if (g_micClient) {
+        g_micClient->Release();
+        g_micClient = nullptr;
+    }
     if (g_micMeter) {
         g_micMeter->Release();
         g_micMeter = nullptr;
     }
     g_micMeterId.clear();
+}
+
+void ReleaseMicMeter() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    ReleaseMicMeterUnlocked();
 }
 
 float GetDefaultMicPeak() {
@@ -383,30 +401,50 @@ float GetDefaultMicPeak() {
         }
     }
     if (defId.empty()) {
-        if (g_micMeter) { g_micMeter->Release(); g_micMeter = nullptr; }
-        g_micMeterId.clear();
+        ReleaseMicMeterUnlocked();
         return 0.0f;
     }
 
     if (!g_micMeter || _wcsicmp(g_micMeterId.c_str(), defId.c_str()) != 0) {
-        if (g_micMeter) { g_micMeter->Release(); g_micMeter = nullptr; }
-        g_micMeterId.clear();
+        ReleaseMicMeterUnlocked();
         IMMDevice* dev = nullptr;
         if (SUCCEEDED(g_enum->GetDefaultAudioEndpoint(eCapture, eConsole, &dev)) && dev) {
             if (SUCCEEDED(dev->Activate(__uuidof(IAudioMeterInformation), CLSCTX_ALL, nullptr,
                                         reinterpret_cast<void**>(&g_micMeter))) && g_micMeter) {
                 g_micMeterId = defId;
             }
+            // Start a lightweight shared-mode capture stream so Windows updates the endpoint
+            // peak meter even when no other application is recording.
+            if (SUCCEEDED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                                        reinterpret_cast<void**>(&g_micClient))) && g_micClient) {
+                WAVEFORMATEX* wf = nullptr;
+                if (SUCCEEDED(g_micClient->GetMixFormat(&wf)) && wf) {
+                    if (SUCCEEDED(g_micClient->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1000000, 0, wf, nullptr))) {
+                        g_micClient->GetService(__uuidof(IAudioCaptureClient), reinterpret_cast<void**>(&g_micCapture));
+                        g_micClient->Start();
+                    }
+                    CoTaskMemFree(wf);
+                }
+            }
             dev->Release();
+        }
+    }
+
+    if (g_micCapture) {
+        UINT32 packetLen = 0;
+        while (SUCCEEDED(g_micCapture->GetNextPacketSize(&packetLen)) && packetLen > 0) {
+            BYTE* data = nullptr;
+            UINT32 frames = 0;
+            DWORD flags = 0;
+            if (FAILED(g_micCapture->GetBuffer(&data, &frames, &flags, nullptr, nullptr))) break;
+            g_micCapture->ReleaseBuffer(frames);
         }
     }
 
     if (!g_micMeter) return 0.0f;
     float peak = 0.0f;
     if (FAILED(g_micMeter->GetPeakValue(&peak))) {
-        g_micMeter->Release();
-        g_micMeter = nullptr;
-        g_micMeterId.clear();
+        ReleaseMicMeterUnlocked();
         return 0.0f;
     }
     if (peak < 0.0f) peak = 0.0f;
