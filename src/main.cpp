@@ -17,11 +17,13 @@ constexpr UINT WM_AUDIO_CHANGED = WM_APP + 11;
 constexpr UINT WM_UPDATE_RESULT = WM_APP + 12;
 constexpr UINT_PTR TIMER_REPOSITION = 1;
 constexpr UINT_PTR TIMER_UPDATE_CHECK = 2;
+constexpr UINT_PTR TIMER_MIC_METER = 3;
 
 enum MenuId : UINT {
     ID_UPDATE_NOW = 90,
     ID_MANAGE_DEVICES = 100,
     ID_SHOW_LABELS,
+    ID_SHOW_MIC_METER,
     ID_WIDGET_BACKGROUND,
     ID_LANG_EN,
     ID_LANG_AR,
@@ -43,6 +45,9 @@ bool g_lightTaskbar = false;
 bool g_lightApps = false;
 bool g_widgetBackground = false;
 bool g_showLabels = true;
+bool g_showMicMeter = false;
+float g_smoothMicLevel = 0.0f;
+float g_lastPaintedLevel = -1.0f;
 AppLang g_lang = AppLang::English;
 updater::UpdateInfo g_updateInfo;
 
@@ -138,6 +143,8 @@ void ShowContextMenu(POINT pt) {
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | (g_showLabels ? MF_CHECKED : 0), ID_SHOW_LABELS,
                 ar ? L"إظهار الاختصار بجانب الأيقونة" : L"Show labels next to icons");
+    AppendMenuW(m, MF_STRING | (g_showMicMeter ? MF_CHECKED : 0), ID_SHOW_MIC_METER,
+                ar ? L"إظهار مستوى صوت المايك" : L"Show mic level meter");
     AppendMenuW(m, MF_STRING | (g_widgetBackground ? MF_CHECKED : 0), ID_WIDGET_BACKGROUND,
                 ar ? L"إظهار خلفية الشريط" : L"Show background");
     AppendMenuW(m, MF_STRING | (AutostartEnabled() ? MF_CHECKED : 0), ID_AUTOSTART,
@@ -171,6 +178,20 @@ void ShowContextMenu(POINT pt) {
             widget::SetShowLabels(g_showLabels);
             widget::Reposition();
             break;
+        case ID_SHOW_MIC_METER:
+            g_showMicMeter = !g_showMicMeter;
+            SaveBoolSetting(L"ShowMicMeter", g_showMicMeter);
+            g_smoothMicLevel = 0.0f;
+            g_lastPaintedLevel = -1.0f;
+            if (g_showMicMeter) {
+                SetTimer(g_hwnd, TIMER_MIC_METER, 75, nullptr);
+            } else {
+                KillTimer(g_hwnd, TIMER_MIC_METER);
+                audio::ReleaseMicMeter();
+            }
+            widget::SetShowMicMeter(g_showMicMeter);
+            widget::Reposition();
+            break;
         case ID_WIDGET_BACKGROUND:
             g_widgetBackground = !g_widgetBackground;
             SaveBoolSetting(L"WidgetBackground", g_widgetBackground);
@@ -181,7 +202,7 @@ void ShowContextMenu(POINT pt) {
             break;
         case ID_CHECK_UPDATES:
             updater::CheckAsync(g_hwnd, WM_UPDATE_RESULT, L"ksa402/Taskbar-Audio-Switcher",
-                                kSettingsKey, 1, 0, 1, 3, true);
+                                kSettingsKey, 1, 0, 2, 3, true);
             break;
         case ID_LANG_EN:
             g_lang = AppLang::English;
@@ -246,13 +267,29 @@ LRESULT CALLBACK HostProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     widget::SetLanguage(g_lang);
                     widget::SetBackground(g_widgetBackground);
                     widget::SetShowLabels(g_showLabels);
+                    widget::SetShowMicMeter(g_showMicMeter);
                     if (g_updateInfo.available) widget::SetUpdateAvailable(g_updateInfo.version);
                 } else {
                     widget::Reposition();
                 }
             } else if (wp == TIMER_UPDATE_CHECK) {
                 updater::CheckAsync(h, WM_UPDATE_RESULT, L"ksa402/Taskbar-Audio-Switcher",
-                                    kSettingsKey, 1, 0, 1, 3, false);
+                                    kSettingsKey, 1, 0, 2, 3, false);
+            } else if (wp == TIMER_MIC_METER && g_showMicMeter) {
+                float peak = audio::GetDefaultMicPeak();
+                if (peak > g_smoothMicLevel) {
+                    g_smoothMicLevel = peak;
+                } else {
+                    g_smoothMicLevel = g_smoothMicLevel * 0.72f + peak * 0.28f;
+                }
+                if (g_smoothMicLevel < 0.01f) g_smoothMicLevel = 0.0f;
+                if (g_lastPaintedLevel < 0.0f ||
+                    (g_smoothMicLevel > g_lastPaintedLevel + 0.015f) ||
+                    (g_lastPaintedLevel > g_smoothMicLevel + 0.015f) ||
+                    (g_smoothMicLevel == 0.0f && g_lastPaintedLevel > 0.0f)) {
+                    g_lastPaintedLevel = g_smoothMicLevel;
+                    widget::SetMicLevel(g_smoothMicLevel);
+                }
             }
             return 0;
         case WM_DESTROY:
@@ -284,6 +321,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     g_lang = LoadLanguageSetting();
     g_widgetBackground = LoadBoolSetting(L"WidgetBackground", false);
     g_showLabels = LoadBoolSetting(L"ShowLabels", true);
+    g_showMicMeter = LoadBoolSetting(L"ShowMicMeter", false);
     g_lightTaskbar = ReadPersonalizeBool(L"SystemUsesLightTheme", false);
     g_lightApps = ReadPersonalizeBool(L"AppsUseLightTheme", false);
     ApplyMenuTheme(g_lightApps);
@@ -311,11 +349,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     widget::SetLanguage(g_lang);
     widget::SetBackground(g_widgetBackground);
     widget::SetShowLabels(g_showLabels);
+    widget::SetShowMicMeter(g_showMicMeter);
 
     SetTimer(g_hwnd, TIMER_REPOSITION, 2000, nullptr);
     SetTimer(g_hwnd, TIMER_UPDATE_CHECK, 24 * 60 * 60 * 1000, nullptr);
+    if (g_showMicMeter) SetTimer(g_hwnd, TIMER_MIC_METER, 75, nullptr);
     updater::CheckAsync(g_hwnd, WM_UPDATE_RESULT, L"ksa402/Taskbar-Audio-Switcher",
-                        kSettingsKey, 1, 0, 1, 3, false);
+                        kSettingsKey, 1, 0, 2, 3, false);
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0)) {

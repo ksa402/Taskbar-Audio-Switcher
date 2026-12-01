@@ -52,6 +52,8 @@ HWND g_lastClickedWnd = nullptr;
 bool g_light = false;
 bool g_background = false;
 bool g_showLabels = true;
+bool g_showMicMeter = false;
+float g_micLevel = 0.0f;
 bool g_updateDot = false;
 std::wstring g_updateVer;
 AppLang g_lang = AppLang::English;
@@ -278,6 +280,8 @@ void PaintBar(BarInstance& b) {
     }
 
     int curX = padX;
+    int meterW = px(4);
+    int meterGap = px(5);
     for (size_t i = 0; i < b.slots.size(); i++) {
         auto& sl = b.slots[i];
         int contentW = 0;
@@ -286,7 +290,9 @@ void PaintBar(BarInstance& b) {
             if (pinned.empty()) contentW = std::max(contentW, px(36));
             else contentW = std::max(contentW, px(12));
         } else {
-            contentW = static_cast<int>(sl.iconW + (sl.labelW > 0.0f ? iconLabelGap + sl.labelW : 0.0f) + 0.5f);
+            bool hasMeter = (g_showMicMeter && sl.kind == DeviceKind::Mic && sl.isDefault);
+            contentW = static_cast<int>(sl.iconW + (sl.labelW > 0.0f ? iconLabelGap + sl.labelW : 0.0f) + 0.5f)
+                     + (hasMeter ? (meterGap + meterW) : 0);
         }
         int pillW = contentW + pillPadX * 2;
         sl.rect = { curX, padY, curX + pillW, padY + pillH };
@@ -396,11 +402,40 @@ void PaintBar(BarInstance& b) {
                         }
                         if (!sl.label.empty() && labelFmt) {
                             float lx = x + sl.iconW + static_cast<float>(iconLabelGap);
+                            float rightLimit = static_cast<float>(sl.rect.right - pillPadX + 2);
+                            if (g_showMicMeter && sl.kind == DeviceKind::Mic && sl.isDefault) {
+                                rightLimit -= static_cast<float>(meterGap + meterW);
+                            }
                             D2D1_RECT_F lr = D2D1::RectF(
                                 lx, static_cast<float>(sl.rect.top),
-                                static_cast<float>(sl.rect.right - pillPadX + 2), static_cast<float>(sl.rect.bottom));
+                                rightLimit, static_cast<float>(sl.rect.bottom));
                             rt->DrawText(sl.label.c_str(), static_cast<UINT32>(sl.label.size()),
                                          labelFmt, lr, brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                        }
+                        if (g_showMicMeter && sl.kind == DeviceKind::Mic && sl.isDefault) {
+                            float mx0 = static_cast<float>(sl.rect.right - pillPadX - meterW);
+                            float mx1 = mx0 + static_cast<float>(meterW);
+                            float my0 = static_cast<float>(sl.rect.top + px(5));
+                            float my1 = static_cast<float>(sl.rect.bottom - px(5));
+                            float mr = static_cast<float>(meterW) * 0.5f;
+                            D2D1_ROUNDED_RECT trackRr{ D2D1::RectF(mx0, my0, mx1, my1), mr, mr };
+                            brush->SetColor(g_light ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.16f)
+                                                    : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f));
+                            rt->FillRoundedRectangle(trackRr, brush);
+
+                            float lvl = std::clamp(g_micLevel, 0.0f, 1.0f);
+                            if (lvl > 0.02f) {
+                                float fillH = std::max(static_cast<float>(meterW), (my1 - my0) * lvl);
+                                D2D1_ROUNDED_RECT fillRr{ D2D1::RectF(mx0, my1 - fillH, mx1, my1), mr, mr };
+                                if (lvl > 0.90f) {
+                                    brush->SetColor(D2D1::ColorF(0.94f, 0.27f, 0.27f, 0.95f));
+                                } else if (lvl > 0.72f) {
+                                    brush->SetColor(D2D1::ColorF(0.96f, 0.75f, 0.14f, 0.95f));
+                                } else {
+                                    brush->SetColor(D2D1::ColorF(0.20f, 0.85f, 0.55f, 0.95f));
+                                }
+                                rt->FillRoundedRectangle(fillRr, brush);
+                            }
                         }
                     }
                 }
@@ -719,6 +754,19 @@ void SetBackground(bool on) {
 void SetShowLabels(bool on) {
     g_showLabels = on;
     Refresh();
+}
+
+void SetShowMicMeter(bool on) {
+    g_showMicMeter = on;
+    if (!on) g_micLevel = 0.0f;
+    Refresh();
+}
+
+void SetMicLevel(float level) {
+    g_micLevel = std::clamp(level, 0.0f, 1.0f);
+    for (auto& b : g_bars) {
+        PaintBar(*b);
+    }
 }
 
 bool Reposition() {

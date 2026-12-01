@@ -17,6 +17,8 @@ void SetLightTheme(bool light);
 void SetUpdateAvailable(const std::wstring& version);
 void SetBackground(bool on);
 void SetShowLabels(bool on);
+void SetShowMicMeter(bool on);
+void SetMicLevel(float level);
 bool Reposition();
 HWND LastClickedWnd();
 RECT AnchorScreenRect();

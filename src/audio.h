@@ -38,4 +38,7 @@ void SetCustomLabel(const std::wstring& deviceId, const std::wstring& label);
 std::wstring DefaultShortLabel(const std::wstring& deviceName);
 std::wstring DisplayLabel(const AudioDevice& dev);
 
+float GetDefaultMicPeak();
+void ReleaseMicMeter();
+
 }  // namespace audio

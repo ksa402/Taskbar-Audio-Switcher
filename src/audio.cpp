@@ -2,6 +2,7 @@
 
 #include <initguid.h>
 #include <mmdeviceapi.h>
+#include <endpointvolume.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <algorithm>
 #include <cwctype>
@@ -48,6 +49,8 @@ const CLSID CLSID_PolicyConfigClient = {
 std::mutex g_mu;
 std::vector<AudioDevice> g_devices;
 IMMDeviceEnumerator* g_enum = nullptr;
+IAudioMeterInformation* g_micMeter = nullptr;
+std::wstring g_micMeterId;
 HWND g_notifyWnd = nullptr;
 UINT g_changeMsg = 0;
 
@@ -216,6 +219,7 @@ bool Init(HWND notifyWnd, UINT changeMsg) {
 }
 
 void Shutdown() {
+    ReleaseMicMeter();
     if (g_enum) {
         if (g_client) {
             g_enum->UnregisterEndpointNotificationCallback(g_client);
@@ -356,6 +360,58 @@ std::wstring DefaultShortLabel(const std::wstring& deviceName) {
 std::wstring DisplayLabel(const AudioDevice& dev) {
     if (!dev.customLabel.empty()) return dev.customLabel;
     return DefaultShortLabel(dev.name);
+}
+
+void ReleaseMicMeter() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (g_micMeter) {
+        g_micMeter->Release();
+        g_micMeter = nullptr;
+    }
+    g_micMeterId.clear();
+}
+
+float GetDefaultMicPeak() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (!g_enum) return 0.0f;
+
+    std::wstring defId;
+    for (const auto& d : g_devices) {
+        if (d.kind == DeviceKind::Mic && d.isDefault) {
+            defId = d.id;
+            break;
+        }
+    }
+    if (defId.empty()) {
+        if (g_micMeter) { g_micMeter->Release(); g_micMeter = nullptr; }
+        g_micMeterId.clear();
+        return 0.0f;
+    }
+
+    if (!g_micMeter || _wcsicmp(g_micMeterId.c_str(), defId.c_str()) != 0) {
+        if (g_micMeter) { g_micMeter->Release(); g_micMeter = nullptr; }
+        g_micMeterId.clear();
+        IMMDevice* dev = nullptr;
+        if (SUCCEEDED(g_enum->GetDefaultAudioEndpoint(eCapture, eConsole, &dev)) && dev) {
+            if (SUCCEEDED(dev->Activate(__uuidof(IAudioMeterInformation), CLSCTX_ALL, nullptr,
+                                        reinterpret_cast<void**>(&g_micMeter))) && g_micMeter) {
+                g_micMeterId = defId;
+            }
+            dev->Release();
+        }
+    }
+
+    if (!g_micMeter) return 0.0f;
+    float peak = 0.0f;
+    if (FAILED(g_micMeter->GetPeakValue(&peak))) {
+        g_micMeter->Release();
+        g_micMeter = nullptr;
+        g_micMeterId.clear();
+        return 0.0f;
+    }
+    if (peak < 0.0f) peak = 0.0f;
+    if (peak > 1.0f) peak = 1.0f;
+    return peak;
 }
 
 }  // namespace audio
