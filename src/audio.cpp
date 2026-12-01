@@ -12,6 +12,7 @@
 namespace {
 
 constexpr const wchar_t* kDevicesRegKey = L"Software\\TaskbarAudioSwitcher\\Devices";
+constexpr const wchar_t* kRootRegKey = L"Software\\TaskbarAudioSwitcher";
 
 // Undocumented Windows PolicyConfig interfaces for switching default audio endpoints.
 struct __declspec(uuid("f8679f50-850a-41cf-9c72-430f290290c8")) IPolicyConfig : public IUnknown {
@@ -49,6 +50,8 @@ const CLSID CLSID_PolicyConfigClient = {
 
 std::mutex g_mu;
 std::vector<AudioDevice> g_devices;
+std::vector<std::wstring> g_pinnedOrder;
+bool g_reorderMode = false;
 IMMDeviceEnumerator* g_enum = nullptr;
 IAudioMeterInformation* g_micMeter = nullptr;
 IAudioClient* g_micClient = nullptr;
@@ -148,6 +151,33 @@ void SaveDeviceLabel(const std::wstring& id, const std::wstring& label) {
     RegCloseKey(k);
 }
 
+void LoadPinnedOrderUnlocked() {
+    g_pinnedOrder.clear();
+    wchar_t buf[4096]{};
+    DWORD sz = sizeof(buf);
+    if (RegGetValueW(HKEY_CURRENT_USER, kRootRegKey, L"PinnedOrder", RRF_RT_REG_SZ, nullptr, buf, &sz) != ERROR_SUCCESS)
+        return;
+    std::wstring s(buf);
+    size_t start = 0;
+    while (start < s.size()) {
+        size_t pos = s.find(L'|', start);
+        if (pos == std::wstring::npos) pos = s.size();
+        std::wstring item = s.substr(start, pos - start);
+        if (!item.empty()) g_pinnedOrder.push_back(std::move(item));
+        start = pos + 1;
+    }
+}
+
+void SavePinnedOrderUnlocked() {
+    std::wstring joined;
+    for (size_t i = 0; i < g_pinnedOrder.size(); i++) {
+        if (i > 0) joined += L'|';
+        joined += g_pinnedOrder[i];
+    }
+    DWORD bytes = static_cast<DWORD>((joined.size() + 1) * sizeof(wchar_t));
+    RegSetKeyValueW(HKEY_CURRENT_USER, kRootRegKey, L"PinnedOrder", REG_SZ, joined.c_str(), bytes);
+}
+
 std::wstring GetDefaultId(EDataFlow flow) {
     if (!g_enum) return L"";
     IMMDevice* dev = nullptr;
@@ -210,6 +240,10 @@ namespace audio {
 bool Init(HWND notifyWnd, UINT changeMsg) {
     g_notifyWnd = notifyWnd;
     g_changeMsg = changeMsg;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        LoadPinnedOrderUnlocked();
+    }
     if (!g_enum) {
         HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                                       __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(&g_enum));
@@ -258,13 +292,35 @@ std::vector<AudioDevice> GetAllDevices(DeviceKind kind) {
 
 std::vector<AudioDevice> GetPinnedDevices() {
     std::lock_guard<std::mutex> lk(g_mu);
+    std::vector<AudioDevice> pinned;
+    for (const auto& d : g_devices) {
+        if (d.isPinned && d.kind == DeviceKind::Speaker) pinned.push_back(d);
+    }
+    for (const auto& d : g_devices) {
+        if (d.isPinned && d.kind == DeviceKind::Mic) pinned.push_back(d);
+    }
+
     std::vector<AudioDevice> res;
-    for (const auto& d : g_devices) {
-        if (d.isPinned && d.kind == DeviceKind::Speaker) res.push_back(d);
+    res.reserve(pinned.size());
+    std::vector<bool> used(pinned.size(), false);
+    for (const auto& id : g_pinnedOrder) {
+        for (size_t i = 0; i < pinned.size(); i++) {
+            if (!used[i] && _wcsicmp(pinned[i].id.c_str(), id.c_str()) == 0) {
+                res.push_back(pinned[i]);
+                used[i] = true;
+                break;
+            }
+        }
     }
-    for (const auto& d : g_devices) {
-        if (d.isPinned && d.kind == DeviceKind::Mic) res.push_back(d);
+    bool added = false;
+    for (size_t i = 0; i < pinned.size(); i++) {
+        if (!used[i]) {
+            res.push_back(pinned[i]);
+            g_pinnedOrder.push_back(pinned[i].id);
+            added = true;
+        }
     }
+    if (added) SavePinnedOrderUnlocked();
     return res;
 }
 
@@ -302,6 +358,23 @@ void SetPinned(const std::wstring& deviceId, bool pinned) {
     for (auto& d : g_devices) {
         if (d.id == deviceId) d.isPinned = pinned;
     }
+    if (pinned) {
+        bool exists = false;
+        for (const auto& id : g_pinnedOrder) {
+            if (_wcsicmp(id.c_str(), deviceId.c_str()) == 0) { exists = true; break; }
+        }
+        if (!exists) {
+            g_pinnedOrder.push_back(deviceId);
+            SavePinnedOrderUnlocked();
+        }
+    } else {
+        auto it = std::remove_if(g_pinnedOrder.begin(), g_pinnedOrder.end(),
+                                 [&](const std::wstring& id) { return _wcsicmp(id.c_str(), deviceId.c_str()) == 0; });
+        if (it != g_pinnedOrder.end()) {
+            g_pinnedOrder.erase(it, g_pinnedOrder.end());
+            SavePinnedOrderUnlocked();
+        }
+    }
 }
 
 void SetCustomLabel(const std::wstring& deviceId, const std::wstring& label) {
@@ -310,6 +383,57 @@ void SetCustomLabel(const std::wstring& deviceId, const std::wstring& label) {
     for (auto& d : g_devices) {
         if (d.id == deviceId) d.customLabel = label;
     }
+}
+
+bool IsReorderMode() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    return g_reorderMode;
+}
+
+void SetReorderMode(bool on) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_reorderMode = on;
+}
+
+void MovePinnedSlot(int fromIdx, int toIdx) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    // Build current visible pinned order first
+    std::vector<std::wstring> visible;
+    std::vector<std::wstring> allPinned;
+    for (const auto& d : g_devices) {
+        if (d.isPinned) allPinned.push_back(d.id);
+    }
+    std::vector<bool> used(allPinned.size(), false);
+    for (const auto& id : g_pinnedOrder) {
+        for (size_t i = 0; i < allPinned.size(); i++) {
+            if (!used[i] && _wcsicmp(allPinned[i].c_str(), id.c_str()) == 0) {
+                visible.push_back(allPinned[i]);
+                used[i] = true;
+                break;
+            }
+        }
+    }
+    for (size_t i = 0; i < allPinned.size(); i++) {
+        if (!used[i]) visible.push_back(allPinned[i]);
+    }
+
+    int n = static_cast<int>(visible.size());
+    if (fromIdx < 0 || fromIdx >= n || toIdx < 0 || toIdx >= n || fromIdx == toIdx) return;
+
+    std::wstring moved = std::move(visible[fromIdx]);
+    visible.erase(visible.begin() + fromIdx);
+    visible.insert(visible.begin() + toIdx, std::move(moved));
+
+    // Preserve any disconnected pinned IDs at the end
+    for (const auto& id : g_pinnedOrder) {
+        bool inVisible = false;
+        for (const auto& v : visible) {
+            if (_wcsicmp(v.c_str(), id.c_str()) == 0) { inVisible = true; break; }
+        }
+        if (!inVisible) visible.push_back(id);
+    }
+    g_pinnedOrder = std::move(visible);
+    SavePinnedOrderUnlocked();
 }
 
 std::wstring DefaultShortLabel(const std::wstring& deviceName) {

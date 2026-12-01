@@ -35,6 +35,10 @@ bool SetDefaultDevice(const std::wstring& deviceId);
 void SetPinned(const std::wstring& deviceId, bool pinned);
 void SetCustomLabel(const std::wstring& deviceId, const std::wstring& label);
 
+bool IsReorderMode();
+void SetReorderMode(bool on);
+void MovePinnedSlot(int fromIdx, int toIdx);
+
 std::wstring DefaultShortLabel(const std::wstring& deviceName);
 std::wstring DisplayLabel(const AudioDevice& dev);
 

@@ -31,6 +31,7 @@ struct BarInstance {
     HWND rebar = nullptr;
     bool isPrimary = false;
     int hoverIdx = -1;
+    int dragIdx = -1;
     std::vector<SlotItem> slots;
     std::wstring tipText;
     int lastW = -1;
@@ -366,6 +367,12 @@ void PaintBar(BarInstance& b) {
                         rt->FillRoundedRectangle(rr, brush);
                     }
 
+                    if (!sl.isPickerBtn && audio::IsReorderMode()) {
+                        float a = (b.dragIdx == i || hovered) ? 0.85f : 0.42f;
+                        brush->SetColor(D2D1::ColorF(0.96f, 0.75f, 0.14f, a));
+                        rt->DrawRoundedRectangle(rr, brush, (b.dragIdx == i) ? 1.5f : 1.0f);
+                    }
+
                     float textAlpha = (sl.isDefault || hovered || sl.isPickerBtn) ? 1.0f : 0.68f;
                     D2D1_COLOR_F txtCol = g_light ? D2D1::ColorF(0.08f, 0.08f, 0.08f, textAlpha)
                                                   : D2D1::ColorF(0.96f, 0.96f, 0.96f, textAlpha);
@@ -572,9 +579,29 @@ bool RepositionBar(BarInstance& b) {
 LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     auto* b = reinterpret_cast<BarInstance*>(GetWindowLongPtrW(h, GWLP_USERDATA));
     switch (msg) {
+        case WM_SETCURSOR:
+            if (LOWORD(lp) == HTCLIENT) {
+                SetCursor(LoadCursorW(nullptr, audio::IsReorderMode() ? IDC_SIZEALL : IDC_HAND));
+                return TRUE;
+            }
+            break;
         case WM_MOUSEMOVE:
             if (b) {
                 int idx = HitTestScreen(*b);
+                if (b->dragIdx >= 0 && audio::IsReorderMode()) {
+                    if (idx >= 0 && idx < static_cast<int>(b->slots.size()) &&
+                        !b->slots[idx].isPickerBtn && idx != b->dragIdx) {
+                        audio::MovePinnedSlot(b->dragIdx, idx);
+                        b->dragIdx = idx;
+                        b->hoverIdx = idx;
+                        UpdateTooltip(*b, idx);
+                        for (auto& bar : g_bars) {
+                            PaintBar(*bar);
+                            RepositionBar(*bar);
+                        }
+                    }
+                    return 0;
+                }
                 if (b->hoverIdx != idx) {
                     b->hoverIdx = idx;
                     TRACKMOUSEEVENT t{ sizeof(t), TME_LEAVE, h, 0 };
@@ -593,15 +620,32 @@ LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 RepositionBar(*b);
             }
             return 0;
+        case WM_LBUTTONDOWN:
+            if (b && audio::IsReorderMode()) {
+                int idx = HitTestScreen(*b);
+                if (idx >= 0 && idx < static_cast<int>(b->slots.size()) && !b->slots[idx].isPickerBtn) {
+                    b->dragIdx = idx;
+                    SetCapture(h);
+                    PaintBar(*b);
+                    return 0;
+                }
+            }
+            return 0;
         case WM_LBUTTONUP:
             if (b) {
                 g_lastClickedWnd = h;
+                if (b->dragIdx >= 0) {
+                    b->dragIdx = -1;
+                    ReleaseCapture();
+                    PaintBar(*b);
+                    return 0;
+                }
                 int idx = HitTestScreen(*b);
                 if (idx >= 0 && idx < static_cast<int>(b->slots.size())) {
                     const auto& sl = b->slots[idx];
                     if (sl.isPickerBtn) {
                         PostMessageW(g_notify, g_clickMsg, 0, 0);
-                    } else {
+                    } else if (!audio::IsReorderMode()) {
                         audio::SetDefaultDevice(sl.deviceId);
                         for (auto& bar : g_bars) {
                             PaintBar(*bar);
@@ -609,6 +653,12 @@ LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                         }
                     }
                 }
+            }
+            return 0;
+        case WM_CAPTURECHANGED:
+            if (b && b->dragIdx >= 0) {
+                b->dragIdx = -1;
+                PaintBar(*b);
             }
             return 0;
         case WM_RBUTTONUP:
