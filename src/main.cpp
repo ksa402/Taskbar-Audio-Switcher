@@ -101,21 +101,47 @@ void SaveLanguageSetting(AppLang lang) {
     RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, L"Language", REG_DWORD, &v, sizeof(v));
 }
 
+bool StartupApprovedDisabled() {
+    BYTE buf[16]{};
+    DWORD sz = sizeof(buf);
+    if (RegGetValueW(HKEY_CURRENT_USER,
+                     L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
+                     kRunValue, RRF_RT_REG_BINARY, nullptr, buf, &sz) == ERROR_SUCCESS && sz >= 1) {
+        return (buf[0] == 0x03);
+    }
+    return false;
+}
+
+void ClearStartupApproved() {
+    HKEY k = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER,
+                      L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
+                      0, KEY_SET_VALUE, &k) == ERROR_SUCCESS) {
+        RegDeleteValueW(k, kRunValue);
+        RegCloseKey(k);
+    }
+}
+
 bool AutostartEnabled() {
+    if (StartupApprovedDisabled()) return false;
     wchar_t buf[MAX_PATH * 2]{};
     DWORD sz = sizeof(buf);
     if (RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, nullptr, buf, &sz) != ERROR_SUCCESS)
         return false;
-    return _wcsicmp(buf, (L"\"" + ExePath() + L"\"").c_str()) == 0;
+    std::wstring val(buf);
+    if (val.size() >= 2 && val.front() == L'"' && val.back() == L'"') val = val.substr(1, val.size() - 2);
+    return _wcsicmp(val.c_str(), ExePath().c_str()) == 0;
 }
 
 void SetAutostart(bool on) {
+    SaveBoolSetting(L"AutostartWanted", on);
     HKEY k = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &k) != ERROR_SUCCESS) return;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kRunKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
     if (on) {
         std::wstring v = L"\"" + ExePath() + L"\"";
         DWORD bytes = static_cast<DWORD>((v.size() + 1) * sizeof(wchar_t));
         RegSetValueExW(k, kRunValue, 0, REG_SZ, reinterpret_cast<const BYTE*>(v.c_str()), bytes);
+        ClearStartupApproved();
     } else {
         RegDeleteValueW(k, kRunValue);
     }
@@ -209,7 +235,7 @@ void ShowContextMenu(POINT pt) {
             break;
         case ID_CHECK_UPDATES:
             updater::CheckAsync(g_hwnd, WM_UPDATE_RESULT, L"ksa402/Taskbar-Audio-Switcher",
-                                kSettingsKey, 1, 0, 4, 3, true);
+                                kSettingsKey, 1, 0, 5, 3, true);
             break;
         case ID_LANG_EN:
             g_lang = AppLang::English;
@@ -281,7 +307,7 @@ LRESULT CALLBACK HostProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 }
             } else if (wp == TIMER_UPDATE_CHECK) {
                 updater::CheckAsync(h, WM_UPDATE_RESULT, L"ksa402/Taskbar-Audio-Switcher",
-                                    kSettingsKey, 1, 0, 4, 3, false);
+                                    kSettingsKey, 1, 0, 5, 3, false);
             } else if (wp == TIMER_MIC_METER && g_showMicMeter) {
                 float peak = audio::GetDefaultMicPeak();
                 if (peak > g_smoothMicLevel) {
@@ -329,6 +355,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     g_widgetBackground = LoadBoolSetting(L"WidgetBackground", false);
     g_showLabels = LoadBoolSetting(L"ShowLabels", true);
     g_showMicMeter = LoadBoolSetting(L"ShowMicMeter", false);
+    if (LoadBoolSetting(L"AutostartWanted", true) && !AutostartEnabled()) {
+        SetAutostart(true);
+    }
     g_lightTaskbar = ReadPersonalizeBool(L"SystemUsesLightTheme", false);
     g_lightApps = ReadPersonalizeBool(L"AppsUseLightTheme", false);
     ApplyMenuTheme(g_lightApps);
@@ -362,7 +391,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     SetTimer(g_hwnd, TIMER_UPDATE_CHECK, 24 * 60 * 60 * 1000, nullptr);
     if (g_showMicMeter) SetTimer(g_hwnd, TIMER_MIC_METER, 75, nullptr);
     updater::CheckAsync(g_hwnd, WM_UPDATE_RESULT, L"ksa402/Taskbar-Audio-Switcher",
-                        kSettingsKey, 1, 0, 4, 3, false);
+                        kSettingsKey, 1, 0, 5, 3, false);
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0)) {

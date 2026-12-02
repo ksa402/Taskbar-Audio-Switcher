@@ -584,7 +584,7 @@ LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 SetCursor(LoadCursorW(nullptr, audio::IsReorderMode() ? IDC_SIZEALL : IDC_HAND));
                 return TRUE;
             }
-            break;
+            return DefWindowProcW(h, msg, wp, lp);
         case WM_MOUSEMOVE:
             if (b) {
                 int idx = HitTestScreen(*b);

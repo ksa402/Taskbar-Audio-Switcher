@@ -1,5 +1,5 @@
 ﻿#define AppName "Taskbar Audio Switcher"
-#define AppVersion "1.0.4"
+#define AppVersion "1.0.5"
 #define AppExeName "AudioSwitcher.exe"
 
 [Setup]
@@ -77,4 +77,13 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then
     QuitRunningApp();
+  if CurStep = ssPostInstall then
+  begin
+    if WizardIsTaskSelected('autostart') then
+    begin
+      RegWriteStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'TaskbarAudioSwitcher', '"' + ExpandConstant('{app}\{#AppExeName}') + '"');
+      RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'TaskbarAudioSwitcher');
+      RegWriteDWordValue(HKCU, 'Software\TaskbarAudioSwitcher', 'AutostartWanted', 1);
+    end;
+  end;
 end;
