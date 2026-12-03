@@ -1,5 +1,5 @@
 ﻿#define AppName "Taskbar Audio Switcher"
-#define AppVersion "1.0.5"
+#define AppVersion "1.0.6"
 #define AppExeName "AudioSwitcher.exe"
 
 [Setup]
@@ -30,12 +30,10 @@ Source: "..\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"
 
 [Run]
-Filename: "powershell.exe"; Parameters: "-NoProfile -WindowStyle Hidden -Command ""New-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Force | Out-Null; Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'TaskbarAudioSwitcher' -Value ('\""' + '{app}\{#AppExeName}' + '\""')"""; Tasks: autostart; Flags: runhidden waituntilterminated
 Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 Filename: "taskkill.exe"; Parameters: "/F /IM {#AppExeName}"; Flags: runhidden waituntilterminated
-Filename: "powershell.exe"; Parameters: "-NoProfile -WindowStyle Hidden -Command ""Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'TaskbarAudioSwitcher' -ErrorAction SilentlyContinue"""; Flags: runhidden waituntilterminated
 
 [Code]
 // The app's host window is message-only, so Setup's automatic "close applications" step cannot
@@ -73,6 +71,16 @@ begin
   Sleep(300);
 end;
 
+procedure RemoveOwnAutostart();
+var
+  Value: String;
+begin
+  // only our own value, never the Run key itself: other programs keep their entries
+  if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'TaskbarAudioSwitcher', Value) and
+     (CompareText(Value, '"' + ExpandConstant('{app}\{#AppExeName}') + '"') = 0) then
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'TaskbarAudioSwitcher');
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then
@@ -86,4 +94,10 @@ begin
       RegWriteDWordValue(HKCU, 'Software\TaskbarAudioSwitcher', 'AutostartWanted', 1);
     end;
   end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usPostUninstall then
+    RemoveOwnAutostart();
 end;
