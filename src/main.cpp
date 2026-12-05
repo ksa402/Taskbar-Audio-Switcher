@@ -290,7 +290,7 @@ void ShowContextMenu(POINT pt) {
             break;
         case ID_CHECK_UPDATES:
             updater::CheckAsync(g_hwnd, WM_UPDATE_RESULT, L"ksa402/Taskbar-Audio-Switcher",
-                                kSettingsKey, 1, 0, 7, 3, true);
+                                kSettingsKey, 1, 0, 8, 3, true);
             break;
         case ID_LANG_EN:
             g_lang = AppLang::English;
@@ -343,6 +343,18 @@ LRESULT CALLBACK HostProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             g_updateInfo = updater::LatestResult();
             if (g_updateInfo.available) {
                 widget::SetUpdateAvailable(g_updateInfo.version);
+                // Checked from the menu: say so, like the other taskbar apps do.
+                if (lp == 1 && !g_updateInfo.url.empty()) {
+                    bool ar = (g_lang == AppLang::Arabic);
+                    std::wstring msgText = ar
+                        ? (L"يتوفر إصدار جديد (" + g_updateInfo.version + L") على GitHub.\nهل تريد فتح صفحة التحميل؟")
+                        : (L"A new version (" + g_updateInfo.version + L") is available on GitHub.\nOpen download page?");
+                    if (MessageBoxW(nullptr, msgText.c_str(), kAppName,
+                                    MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND |
+                                        (ar ? (MB_RTLREADING | MB_RIGHT) : 0)) == IDYES) {
+                        ShellExecuteW(nullptr, L"open", g_updateInfo.url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    }
+                }
             } else if (lp == 1) {
                 bool ar = (g_lang == AppLang::Arabic);
                 MessageBoxW(nullptr,
@@ -375,7 +387,7 @@ LRESULT CALLBACK HostProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 picker_ui::RefreshIfOpen(g_lightApps, g_lang);
             } else if (wp == TIMER_UPDATE_CHECK) {
                 updater::CheckAsync(h, WM_UPDATE_RESULT, L"ksa402/Taskbar-Audio-Switcher",
-                                    kSettingsKey, 1, 0, 7, 3, false);
+                                    kSettingsKey, 1, 0, 8, 3, false);
             } else if (wp == TIMER_MIC_METER && g_showMicMeter) {
                 float peak = audio::GetDefaultMicPeak();
                 if (peak > g_smoothMicLevel) {
@@ -522,7 +534,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     SetTimer(g_hwnd, TIMER_UPDATE_CHECK, 24 * 60 * 60 * 1000, nullptr);
     if (g_showMicMeter) SetTimer(g_hwnd, TIMER_MIC_METER, 75, nullptr);
     updater::CheckAsync(g_hwnd, WM_UPDATE_RESULT, L"ksa402/Taskbar-Audio-Switcher",
-                        kSettingsKey, 1, 0, 7, 3, false);
+                        kSettingsKey, 1, 0, 8, 3, false);
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0)) {
