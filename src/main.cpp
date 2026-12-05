@@ -290,7 +290,7 @@ void ShowContextMenu(POINT pt) {
             break;
         case ID_CHECK_UPDATES:
             updater::CheckAsync(g_hwnd, WM_UPDATE_RESULT, L"ksa402/Taskbar-Audio-Switcher",
-                                kSettingsKey, 1, 0, 6, 3, true);
+                                kSettingsKey, 1, 0, 7, 3, true);
             break;
         case ID_LANG_EN:
             g_lang = AppLang::English;
@@ -375,7 +375,7 @@ LRESULT CALLBACK HostProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 picker_ui::RefreshIfOpen(g_lightApps, g_lang);
             } else if (wp == TIMER_UPDATE_CHECK) {
                 updater::CheckAsync(h, WM_UPDATE_RESULT, L"ksa402/Taskbar-Audio-Switcher",
-                                    kSettingsKey, 1, 0, 6, 3, false);
+                                    kSettingsKey, 1, 0, 7, 3, false);
             } else if (wp == TIMER_MIC_METER && g_showMicMeter) {
                 float peak = audio::GetDefaultMicPeak();
                 if (peak > g_smoothMicLevel) {
@@ -522,7 +522,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     SetTimer(g_hwnd, TIMER_UPDATE_CHECK, 24 * 60 * 60 * 1000, nullptr);
     if (g_showMicMeter) SetTimer(g_hwnd, TIMER_MIC_METER, 75, nullptr);
     updater::CheckAsync(g_hwnd, WM_UPDATE_RESULT, L"ksa402/Taskbar-Audio-Switcher",
-                        kSettingsKey, 1, 0, 6, 3, false);
+                        kSettingsKey, 1, 0, 7, 3, false);
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0)) {
