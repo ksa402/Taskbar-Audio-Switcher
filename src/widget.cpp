@@ -1,4 +1,5 @@
 #include "widget.h"
+#include "monitors.h"
 
 #include <commctrl.h>
 #include <d2d1.h>
@@ -716,12 +717,22 @@ void AttachToTaskbar(HWND taskbar, bool isPrimary) {
     g_bars.push_back(std::move(b));
 }
 
-BOOL CALLBACK EnumSecondaryProc(HWND hwnd, LPARAM) {
+BOOL CALLBACK EnumSecondaryProc(HWND hwnd, LPARAM lp) {
     wchar_t cls[64]{};
     if (GetClassNameW(hwnd, cls, 64) && wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0 && IsWindowVisible(hwnd)) {
-        AttachToTaskbar(hwnd, false);
+        reinterpret_cast<std::vector<std::pair<HWND, bool>>*>(lp)->push_back({ hwnd, false });
     }
     return TRUE;
+}
+
+// Taskbars the widget should be on: all of them, or only the one on the screen the user picked.
+std::vector<std::pair<HWND, bool>> WantedTaskbars() {
+    std::vector<std::pair<HWND, bool>> list;
+    HWND primary = FindWindowW(L"Shell_TrayWnd", nullptr);
+    if (primary) list.push_back({ primary, true });
+    EnumWindows(EnumSecondaryProc, reinterpret_cast<LPARAM>(&list));
+    monitors::Filter(list);
+    return list;
 }
 
 }  // namespace
@@ -746,10 +757,8 @@ bool Create(HINSTANCE inst, HWND notifyWnd, UINT clickMsg, bool lightTheme) {
         if (!reg) return false;
     }
 
-    HWND primary = FindWindowW(L"Shell_TrayWnd", nullptr);
-    if (!primary) return false;
-    AttachToTaskbar(primary, true);
-    EnumWindows(EnumSecondaryProc, 0);
+    if (!FindWindowW(L"Shell_TrayWnd", nullptr)) return false;
+    for (const auto& t : WantedTaskbars()) AttachToTaskbar(t.first, t.second);
     return !g_bars.empty();
 }
 
@@ -820,10 +829,18 @@ void SetMicLevel(float level) {
 }
 
 bool Reposition() {
-    EnumWindows(EnumSecondaryProc, 0);
+    auto wanted = WantedTaskbars();
+    auto isWanted = [&](HWND tb) {
+        for (const auto& t : wanted) {
+            if (t.first == tb) return true;
+        }
+        return false;
+    };
+    for (const auto& t : wanted) AttachToTaskbar(t.first, t.second);
     for (size_t i = g_bars.size(); i > 0; i--) {
         if (!g_bars[i - 1]->taskbar || !IsWindow(g_bars[i - 1]->taskbar) ||
-            !g_bars[i - 1]->wnd || !IsWindow(g_bars[i - 1]->wnd)) {
+            !g_bars[i - 1]->wnd || !IsWindow(g_bars[i - 1]->wnd) || !isWanted(g_bars[i - 1]->taskbar)) {
+            if (g_lastClickedWnd == g_bars[i - 1]->wnd) g_lastClickedWnd = nullptr;
             if (g_bars[i - 1]->wnd && IsWindow(g_bars[i - 1]->wnd)) DestroyWindow(g_bars[i - 1]->wnd);
             g_bars.erase(g_bars.begin() + (i - 1));
         }

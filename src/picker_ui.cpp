@@ -147,6 +147,7 @@ void RebuildControls() {
             ApplyControlTheme(rc.chk, g_light);
 
             std::wstring btnTxt = (d.isDefault ? L"● " : L"○ ") + d.name;
+            if (d.isHidden) btnTxt += ar ? L"  (مخفي عن البرامج)" : L"  (hidden from apps)";
             int editW = px(68);
             int nameW = W - pad * 2 - px(26) - editW - px(8);
             rc.btnName = CreateWindowExW(0, L"BUTTON", btnTxt.c_str(),

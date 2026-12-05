@@ -9,6 +9,7 @@
 #include "picker_ui.h"
 #include "updater.h"
 #include "widget.h"
+#include "monitors.h"
 
 namespace {
 
@@ -18,11 +19,14 @@ constexpr UINT WM_UPDATE_RESULT = WM_APP + 12;
 constexpr UINT_PTR TIMER_REPOSITION = 1;
 constexpr UINT_PTR TIMER_UPDATE_CHECK = 2;
 constexpr UINT_PTR TIMER_MIC_METER = 3;
+constexpr UINT_PTR TIMER_ENFORCE_SINGLE = 4;
 
 enum MenuId : UINT {
     ID_UPDATE_NOW = 90,
     ID_MANAGE_DEVICES = 100,
     ID_REORDER_MODE,
+    ID_SINGLE_MIC,
+    ID_SINGLE_SPEAKER,
     ID_SHOW_LABELS,
     ID_SHOW_MIC_METER,
     ID_WIDGET_BACKGROUND,
@@ -30,7 +34,8 @@ enum MenuId : UINT {
     ID_LANG_AR,
     ID_AUTOSTART,
     ID_CHECK_UPDATES,
-    ID_EXIT
+    ID_EXIT,
+    ID_MONITOR_BASE = 200  // 200 = all screens, 201.. = each screen
 };
 
 const wchar_t* kAppName = L"Taskbar Audio Switcher";
@@ -193,12 +198,18 @@ void ShowContextMenu(POINT pt) {
     AppendMenuW(m, MF_STRING | (audio::IsReorderMode() ? MF_CHECKED : 0), ID_REORDER_MODE,
                 ar ? L"وضع التحرير (سحب لترتيب الأيقونات)" : L"Edit mode (Drag to reorder)");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING | (audio::IsSingleDeviceMode(DeviceKind::Mic) ? MF_CHECKED : 0), ID_SINGLE_MIC,
+                ar ? L"مايك واحد فقط لكل البرامج (إخفاء الباقي)" : L"Only one microphone for all apps (hide the rest)");
+    AppendMenuW(m, MF_STRING | (audio::IsSingleDeviceMode(DeviceKind::Speaker) ? MF_CHECKED : 0), ID_SINGLE_SPEAKER,
+                ar ? L"سماعة واحدة فقط لكل البرامج (إخفاء الباقي)" : L"Only one speaker for all apps (hide the rest)");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | (g_showLabels ? MF_CHECKED : 0), ID_SHOW_LABELS,
                 ar ? L"إظهار الاختصار بجانب الأيقونة" : L"Show labels next to icons");
     AppendMenuW(m, MF_STRING | (g_showMicMeter ? MF_CHECKED : 0), ID_SHOW_MIC_METER,
                 ar ? L"إظهار مستوى صوت المايك" : L"Show mic level meter");
     AppendMenuW(m, MF_STRING | (g_widgetBackground ? MF_CHECKED : 0), ID_WIDGET_BACKGROUND,
                 ar ? L"إظهار خلفية الشريط" : L"Show background");
+    std::vector<monitors::Entry> screens = monitors::AddMenu(m, ID_MONITOR_BASE, ar);
     AppendMenuW(m, MF_STRING | (AutostartEnabled() ? MF_CHECKED : 0), ID_AUTOSTART,
                 ar ? L"التشغيل مع ويندوز" : L"Start with Windows");
 
@@ -215,6 +226,12 @@ void ShowContextMenu(POINT pt) {
     UINT cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, pt.x, pt.y, 0, g_hwnd, nullptr);
     DestroyMenu(m);
 
+    if (monitors::HandleMenu(cmd, ID_MONITOR_BASE, screens, kSettingsKey)) {
+        picker_ui::Close();
+        widget::Reposition();
+        return;
+    }
+
     switch (cmd) {
         case ID_UPDATE_NOW:
             if (!g_updateInfo.url.empty()) {
@@ -228,6 +245,21 @@ void ShowContextMenu(POINT pt) {
             audio::SetReorderMode(!audio::IsReorderMode());
             widget::Refresh();
             break;
+        case ID_SINGLE_MIC:
+        case ID_SINGLE_SPEAKER: {
+            DeviceKind kind = (cmd == ID_SINGLE_MIC) ? DeviceKind::Mic : DeviceKind::Speaker;
+            bool on = !audio::IsSingleDeviceMode(kind);
+            if (!audio::SetSingleDeviceMode(kind, on)) {
+                MessageBoxW(nullptr,
+                            ar ? L"رفض ويندوز إخفاء الأجهزة الأخرى، فلم يُفعَّل الخيار."
+                               : L"Windows refused to hide the other devices, so the option was not turned on.",
+                            kAppName, MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+            }
+            widget::Refresh();
+            widget::Reposition();
+            picker_ui::RefreshIfOpen(g_lightApps, g_lang);
+            break;
+        }
         case ID_SHOW_LABELS:
             g_showLabels = !g_showLabels;
             SaveBoolSetting(L"ShowLabels", g_showLabels);
@@ -297,6 +329,11 @@ LRESULT CALLBACK HostProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case WM_AUDIO_CHANGED:
+            // A device was plugged in, removed or made default elsewhere: re-apply single-device
+            // mode shortly, once the burst of change notifications has settled.
+            if (audio::IsSingleDeviceMode(DeviceKind::Mic) || audio::IsSingleDeviceMode(DeviceKind::Speaker)) {
+                SetTimer(h, TIMER_ENFORCE_SINGLE, 400, nullptr);
+            }
             audio::RefreshDevices();
             widget::Refresh();
             widget::Reposition();
@@ -329,6 +366,13 @@ LRESULT CALLBACK HostProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 } else {
                     widget::Reposition();
                 }
+            } else if (wp == TIMER_ENFORCE_SINGLE) {
+                KillTimer(h, TIMER_ENFORCE_SINGLE);
+                audio::EnforceSingleDeviceMode();
+                audio::RefreshDevices();
+                widget::Refresh();
+                widget::Reposition();
+                picker_ui::RefreshIfOpen(g_lightApps, g_lang);
             } else if (wp == TIMER_UPDATE_CHECK) {
                 updater::CheckAsync(h, WM_UPDATE_RESULT, L"ksa402/Taskbar-Audio-Switcher",
                                     kSettingsKey, 1, 0, 6, 3, false);
@@ -352,6 +396,7 @@ LRESULT CALLBACK HostProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_DESTROY:
             picker_ui::Close();
             widget::Destroy();
+            audio::ReleaseSingleDeviceMode();
             audio::Shutdown();
             PostQuitMessage(0);
             return 0;
@@ -360,9 +405,66 @@ LRESULT CALLBACK HostProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
 }
 
+// Message-only windows get no WM_ENDSESSION, so a hidden top-level window listens for Windows
+// signing out or shutting down and shows every hidden device again before the app is ended.
+LRESULT CALLBACK SessionProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_QUERYENDSESSION) return TRUE;
+    if (msg == WM_ENDSESSION) {
+        if (wp) audio::ReleaseSingleDeviceMode();
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+void CreateSessionWindow(HINSTANCE inst) {
+    WNDCLASSEXW wc{ sizeof(wc) };
+    wc.lpfnWndProc = SessionProc;
+    wc.hInstance = inst;
+    wc.lpszClassName = L"AudioSwitcherSessionWnd";
+    RegisterClassExW(&wc);
+    CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
+}
+
+// Second copy of the exe that waits for the app to end in any way (crash, End task in Task
+// Manager) and then shows every device the single-device mode hid, so none stays hidden.
+void StartWatchdog() {
+    std::wstring cmd = L"\"" + ExePath() + L"\" --watchdog " + std::to_wstring(GetCurrentProcessId());
+    STARTUPINFOW si{ sizeof(si) };
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+}
+
+int RunWatchdog(const wchar_t* pidText) {
+    DWORD pid = static_cast<DWORD>(wcstoul(pidText, nullptr, 10));
+    HANDLE parent = pid ? OpenProcess(SYNCHRONIZE, FALSE, pid) : nullptr;
+    if (!parent) return 0;
+    WaitForSingleObject(parent, INFINITE);
+    CloseHandle(parent);
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    audio::ReleaseSingleDeviceMode();
+    CoUninitialize();
+    return 0;
+}
+
 }  // namespace
 
-int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
+    // Used by the uninstaller: switch every device single-device mode hid back on, then exit.
+    if (cmdLine && wcsstr(cmdLine, L"--restore-devices")) {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        audio::Init(nullptr, 0);
+        audio::RestoreAllHiddenDevices();
+        audio::Shutdown();
+        CoUninitialize();
+        return 0;
+    }
+    if (cmdLine) {
+        if (const wchar_t* w = wcsstr(cmdLine, L"--watchdog ")) return RunWatchdog(w + 11);
+    }
+
     HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\TaskbarAudioSwitcherSingleton");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         if (mutex) CloseHandle(mutex);
@@ -376,6 +478,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     g_inst = inst;
     g_taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
     g_lang = LoadLanguageSetting();
+    monitors::Chosen() = monitors::LoadChoice(kSettingsKey);
     g_widgetBackground = LoadBoolSetting(L"WidgetBackground", false);
     g_showLabels = LoadBoolSetting(L"ShowLabels", true);
     g_showMicMeter = LoadBoolSetting(L"ShowMicMeter", false);
@@ -404,7 +507,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         return 1;
     }
 
+    StartWatchdog();
+    CreateSessionWindow(inst);
     audio::Init(g_hwnd, WM_AUDIO_CHANGED);
+    audio::EnforceSingleDeviceMode();
+    audio::RefreshDevices();
     widget::Create(inst, g_hwnd, WM_WIDGET_CLICK, g_lightTaskbar);
     widget::SetLanguage(g_lang);
     widget::SetBackground(g_widgetBackground);
@@ -426,6 +533,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         DispatchMessageW(&msg);
     }
 
+    // "Exit" in the menu ends the loop without destroying the window: show the hidden devices here too.
+    audio::ReleaseSingleDeviceMode();
     if (mutex) CloseHandle(mutex);
     CoUninitialize();
     return static_cast<int>(msg.wParam);

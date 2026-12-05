@@ -19,6 +19,7 @@ struct AudioDevice {
     DeviceKind kind = DeviceKind::Speaker;
     bool isDefault = false;
     bool isPinned = false;
+    bool isHidden = false;  // disabled in Windows by single-device mode
     std::wstring customLabel;
 };
 
@@ -32,6 +33,14 @@ std::vector<AudioDevice> GetAllDevices(DeviceKind kind);
 std::vector<AudioDevice> GetPinnedDevices();
 
 bool SetDefaultDevice(const std::wstring& deviceId);
+
+// Single-device mode: Windows (and so every app) sees only the chosen speaker / microphone.
+// Other endpoints are disabled in Windows and switched back on when picked here or when the mode is off.
+bool IsSingleDeviceMode(DeviceKind kind);
+bool SetSingleDeviceMode(DeviceKind kind, bool on);  // false if Windows refused to hide devices
+void EnforceSingleDeviceMode();                      // call after any device change
+void ReleaseSingleDeviceMode();                      // app closing: show everything again, keep the setting
+void RestoreAllHiddenDevices();                      // turn the mode off and re-enable everything
 void SetPinned(const std::wstring& deviceId, bool pinned);
 void SetCustomLabel(const std::wstring& deviceId, const std::wstring& label);
 

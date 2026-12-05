@@ -178,6 +178,242 @@ void SavePinnedOrderUnlocked() {
     RegSetKeyValueW(HKEY_CURRENT_USER, kRootRegKey, L"PinnedOrder", REG_SZ, joined.c_str(), bytes);
 }
 
+
+// ---- Single-device mode -------------------------------------------------------------------------
+// When on for a direction, every endpoint but the chosen one is disabled in Windows, so Discord,
+// browsers and every other app (and Windows itself) only ever see one microphone / one speaker.
+// The ids we disable are remembered so that only those are shown in our UI and restored later.
+
+const wchar_t* LockValue(EDataFlow flow) { return flow == eCapture ? L"SingleMic" : L"SingleSpeaker"; }
+const wchar_t* ChosenValue(EDataFlow flow) { return flow == eCapture ? L"SingleMicId" : L"SingleSpeakerId"; }
+const wchar_t* HiddenListValue(EDataFlow flow) { return flow == eCapture ? L"HiddenMics" : L"HiddenSpeakers"; }
+
+bool ContainsId(const std::vector<std::wstring>& list, const std::wstring& id) {
+    for (const auto& x : list) {
+        if (_wcsicmp(x.c_str(), id.c_str()) == 0) return true;
+    }
+    return false;
+}
+
+std::wstring LoadRegString(const wchar_t* name) {
+    DWORD sz = 0;
+    if (RegGetValueW(HKEY_CURRENT_USER, kRootRegKey, name, RRF_RT_REG_SZ, nullptr, nullptr, &sz) != ERROR_SUCCESS || sz == 0)
+        return L"";
+    std::wstring buf(sz / sizeof(wchar_t) + 1, L'\0');
+    sz = static_cast<DWORD>(buf.size() * sizeof(wchar_t));
+    if (RegGetValueW(HKEY_CURRENT_USER, kRootRegKey, name, RRF_RT_REG_SZ, nullptr, &buf[0], &sz) != ERROR_SUCCESS)
+        return L"";
+    buf.resize(wcslen(buf.c_str()));
+    return buf;
+}
+
+void SaveRegString(const wchar_t* name, const std::wstring& v) {
+    DWORD bytes = static_cast<DWORD>((v.size() + 1) * sizeof(wchar_t));
+    RegSetKeyValueW(HKEY_CURRENT_USER, kRootRegKey, name, REG_SZ, v.c_str(), bytes);
+}
+
+std::vector<std::wstring> LoadIdList(const wchar_t* name) {
+    std::vector<std::wstring> out;
+    std::wstring s = LoadRegString(name);
+    size_t start = 0;
+    while (start < s.size()) {
+        size_t pos = s.find(L'|', start);
+        if (pos == std::wstring::npos) pos = s.size();
+        if (pos > start) out.push_back(s.substr(start, pos - start));
+        start = pos + 1;
+    }
+    return out;
+}
+
+void SaveIdList(const wchar_t* name, const std::vector<std::wstring>& list) {
+    std::wstring joined;
+    for (size_t i = 0; i < list.size(); i++) {
+        if (i) joined += L'|';
+        joined += list[i];
+    }
+    SaveRegString(name, joined);
+}
+
+bool LockOn(EDataFlow flow) {
+    DWORD v = 0, sz = sizeof(v);
+    RegGetValueW(HKEY_CURRENT_USER, kRootRegKey, LockValue(flow), RRF_RT_REG_DWORD, nullptr, &v, &sz);
+    return v != 0;
+}
+
+void SaveLockOn(EDataFlow flow, bool on) {
+    DWORD v = on ? 1 : 0;
+    RegSetKeyValueW(HKEY_CURRENT_USER, kRootRegKey, LockValue(flow), REG_DWORD, &v, sizeof(v));
+}
+
+HRESULT SetVisible(const std::wstring& id, bool visible) {
+    HRESULT hr = E_FAIL;
+    IPolicyConfig* pc = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_PolicyConfigClient, nullptr, CLSCTX_ALL,
+                                   __uuidof(IPolicyConfig), reinterpret_cast<void**>(&pc))) && pc) {
+        hr = pc->SetEndpointVisibility(id.c_str(), visible ? 1 : 0);
+        pc->Release();
+    } else {
+        IPolicyConfigVista* pcv = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_PolicyConfigClient, nullptr, CLSCTX_ALL,
+                                       __uuidof(IPolicyConfigVista), reinterpret_cast<void**>(&pcv))) && pcv) {
+            hr = pcv->SetEndpointVisibility(id.c_str(), visible ? 1 : 0);
+            pcv->Release();
+        }
+    }
+    return hr;
+}
+
+bool SetDefaultAllRoles(const std::wstring& deviceId) {
+    bool ok = false;
+    IPolicyConfig* pc = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_PolicyConfigClient, nullptr, CLSCTX_ALL,
+                                   __uuidof(IPolicyConfig), reinterpret_cast<void**>(&pc))) && pc) {
+        HRESULT h1 = pc->SetDefaultEndpoint(deviceId.c_str(), eConsole);
+        pc->SetDefaultEndpoint(deviceId.c_str(), eMultimedia);
+        pc->SetDefaultEndpoint(deviceId.c_str(), eCommunications);
+        ok = SUCCEEDED(h1);
+        pc->Release();
+    } else {
+        IPolicyConfigVista* pcv = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_PolicyConfigClient, nullptr, CLSCTX_ALL,
+                                       __uuidof(IPolicyConfigVista), reinterpret_cast<void**>(&pcv))) && pcv) {
+            HRESULT h1 = pcv->SetDefaultEndpoint(deviceId.c_str(), eConsole);
+            pcv->SetDefaultEndpoint(deviceId.c_str(), eMultimedia);
+            pcv->SetDefaultEndpoint(deviceId.c_str(), eCommunications);
+            ok = SUCCEEDED(h1);
+            pcv->Release();
+        }
+    }
+    return ok;
+}
+
+DWORD DeviceState(const std::wstring& id) {
+    if (!g_enum || id.empty()) return 0;
+    IMMDevice* dev = nullptr;
+    DWORD st = 0;
+    if (SUCCEEDED(g_enum->GetDevice(id.c_str(), &dev)) && dev) {
+        dev->GetState(&st);
+        dev->Release();
+    }
+    return st;
+}
+
+bool FlowOf(const std::wstring& id, EDataFlow& flow) {
+    if (!g_enum) return false;
+    IMMDevice* dev = nullptr;
+    if (FAILED(g_enum->GetDevice(id.c_str(), &dev)) || !dev) return false;
+    bool ok = false;
+    IMMEndpoint* ep = nullptr;
+    if (SUCCEEDED(dev->QueryInterface(__uuidof(IMMEndpoint), reinterpret_cast<void**>(&ep))) && ep) {
+        ok = SUCCEEDED(ep->GetDataFlow(&flow));
+        ep->Release();
+    }
+    dev->Release();
+    return ok;
+}
+
+std::vector<std::wstring> IdsInState(EDataFlow flow, DWORD mask) {
+    std::vector<std::wstring> out;
+    if (!g_enum) return out;
+    IMMDeviceCollection* col = nullptr;
+    if (FAILED(g_enum->EnumAudioEndpoints(flow, mask, &col)) || !col) return out;
+    UINT count = 0;
+    col->GetCount(&count);
+    for (UINT i = 0; i < count; i++) {
+        IMMDevice* dev = nullptr;
+        if (FAILED(col->Item(i, &dev)) || !dev) continue;
+        LPWSTR rawId = nullptr;
+        if (SUCCEEDED(dev->GetId(&rawId)) && rawId) {
+            out.push_back(rawId);
+            CoTaskMemFree(rawId);
+        }
+        dev->Release();
+    }
+    col->Release();
+    return out;
+}
+
+std::wstring DefaultIdForRole(EDataFlow flow, ERole role) {
+    if (!g_enum) return L"";
+    IMMDevice* dev = nullptr;
+    if (FAILED(g_enum->GetDefaultAudioEndpoint(flow, role, &dev)) || !dev) return L"";
+    LPWSTR rawId = nullptr;
+    std::wstring res;
+    if (SUCCEEDED(dev->GetId(&rawId)) && rawId) {
+        res = rawId;
+        CoTaskMemFree(rawId);
+    }
+    dev->Release();
+    return res;
+}
+
+// Makes Windows show exactly one endpoint for this direction. Returns false if Windows refused.
+bool EnforceFlow(EDataFlow flow) {
+    if (!LockOn(flow)) return true;
+    bool ok = true;
+    std::vector<std::wstring> hidden = LoadIdList(HiddenListValue(flow));
+    std::wstring chosen = LoadRegString(ChosenValue(flow));
+
+    // The device to keep: the one the user chose, if it is plugged in (bring it back if we hid it).
+    std::wstring target;
+    if (!chosen.empty()) {
+        DWORD st = DeviceState(chosen);
+        if (st == DEVICE_STATE_DISABLED && ContainsId(hidden, chosen)) {
+            SetVisible(chosen, true);
+            st = DeviceState(chosen);
+        }
+        if (st == DEVICE_STATE_ACTIVE) target = chosen;
+    }
+    // Chosen device unplugged: keep whatever is default now, else bring back one we hid,
+    // so the PC is never left with no microphone/speaker. The choice itself is kept, so the
+    // chosen device takes over again as soon as it is plugged back in.
+    if (target.empty()) {
+        std::wstring cur = DefaultIdForRole(flow, eConsole);
+        if (!cur.empty() && DeviceState(cur) == DEVICE_STATE_ACTIVE) target = cur;
+    }
+    if (target.empty()) {
+        std::vector<std::wstring> active = IdsInState(flow, DEVICE_STATE_ACTIVE);
+        if (!active.empty()) target = active.front();
+    }
+    if (target.empty()) {
+        for (const auto& id : hidden) {
+            if (DeviceState(id) != DEVICE_STATE_DISABLED) continue;
+            SetVisible(id, true);
+            if (DeviceState(id) == DEVICE_STATE_ACTIVE) { target = id; break; }
+            SetVisible(id, false);
+        }
+    }
+    if (target.empty()) return true;  // nothing connected at all
+    if (chosen.empty()) SaveRegString(ChosenValue(flow), target);
+
+    if (_wcsicmp(DefaultIdForRole(flow, eConsole).c_str(), target.c_str()) != 0 ||
+        _wcsicmp(DefaultIdForRole(flow, eCommunications).c_str(), target.c_str()) != 0 ||
+        _wcsicmp(DefaultIdForRole(flow, eMultimedia).c_str(), target.c_str()) != 0) {
+        if (!SetDefaultAllRoles(target)) ok = false;
+    }
+
+    bool listChanged = false;
+    for (const auto& id : IdsInState(flow, DEVICE_STATE_ACTIVE)) {
+        if (_wcsicmp(id.c_str(), target.c_str()) == 0) continue;
+        if (FAILED(SetVisible(id, false))) { ok = false; continue; }
+        if (!ContainsId(hidden, id)) { hidden.push_back(id); listChanged = true; }
+    }
+    // The kept device is no longer "hidden by us".
+    auto it = std::remove_if(hidden.begin(), hidden.end(),
+                             [&](const std::wstring& x) { return _wcsicmp(x.c_str(), target.c_str()) == 0; });
+    if (it != hidden.end()) { hidden.erase(it, hidden.end()); listChanged = true; }
+    if (listChanged) SaveIdList(HiddenListValue(flow), hidden);
+    return ok;
+}
+
+void RestoreFlow(EDataFlow flow) {
+    std::vector<std::wstring> hidden = LoadIdList(HiddenListValue(flow));
+    // No state check here: this also runs from the watchdog and at Windows shutdown, where the
+    // device enumerator may not exist. Enabling an endpoint that is already enabled is harmless.
+    for (const auto& id : hidden) SetVisible(id, true);
+    if (!hidden.empty()) SaveIdList(HiddenListValue(flow), {});
+}
+
 std::wstring GetDefaultId(EDataFlow flow) {
     if (!g_enum) return L"";
     IMMDevice* dev = nullptr;
@@ -194,8 +430,9 @@ std::wstring GetDefaultId(EDataFlow flow) {
 
 void EnumFlow(EDataFlow flow, DeviceKind kind, const std::wstring& defaultId, std::vector<AudioDevice>& out) {
     if (!g_enum) return;
+    std::vector<std::wstring> hidden = LoadIdList(HiddenListValue(flow));
     IMMDeviceCollection* col = nullptr;
-    if (FAILED(g_enum->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE, &col)) || !col) return;
+    if (FAILED(g_enum->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE | DEVICE_STATE_DISABLED, &col)) || !col) return;
     UINT count = 0;
     col->GetCount(&count);
     for (UINT i = 0; i < count; i++) {
@@ -206,6 +443,17 @@ void EnumFlow(EDataFlow flow, DeviceKind kind, const std::wstring& defaultId, st
         if (SUCCEEDED(dev->GetId(&rawId)) && rawId) {
             id = rawId;
             CoTaskMemFree(rawId);
+        }
+        DWORD state = 0;
+        dev->GetState(&state);
+        bool hiddenByUs = false;
+        if (state == DEVICE_STATE_DISABLED) {
+            // Only list devices that single-device mode hid; ones the user disabled stay out.
+            if (!ContainsId(hidden, id)) {
+                dev->Release();
+                continue;
+            }
+            hiddenByUs = true;
         }
         std::wstring name;
         IPropertyStore* props = nullptr;
@@ -227,6 +475,7 @@ void EnumFlow(EDataFlow flow, DeviceKind kind, const std::wstring& defaultId, st
         item.name = name;
         item.kind = kind;
         item.isDefault = (!defaultId.empty() && _wcsicmp(id.c_str(), defaultId.c_str()) == 0);
+        item.isHidden = hiddenByUs;
         LoadDevicePrefs(id, item.isPinned, item.customLabel);
         out.push_back(std::move(item));
     }
@@ -328,28 +577,61 @@ bool SetDefaultDevice(const std::wstring& deviceId) {
     if (deviceId.empty()) return false;
     bool ok = false;
 
-    IPolicyConfig* pc = nullptr;
-    if (SUCCEEDED(CoCreateInstance(CLSID_PolicyConfigClient, nullptr, CLSCTX_ALL,
-                                   __uuidof(IPolicyConfig), reinterpret_cast<void**>(&pc))) && pc) {
-        HRESULT h1 = pc->SetDefaultEndpoint(deviceId.c_str(), eConsole);
-        pc->SetDefaultEndpoint(deviceId.c_str(), eMultimedia);
-        pc->SetDefaultEndpoint(deviceId.c_str(), eCommunications);
-        ok = SUCCEEDED(h1);
-        pc->Release();
+    EDataFlow flow = eRender;
+    if (FlowOf(deviceId, flow) && LockOn(flow)) {
+        // Single-device mode: remember the choice, then show this one and hide the rest.
+        SaveRegString(ChosenValue(flow), deviceId);
+        EnforceFlow(flow);
+        ok = (_wcsicmp(DefaultIdForRole(flow, eConsole).c_str(), deviceId.c_str()) == 0);
     } else {
-        IPolicyConfigVista* pcv = nullptr;
-        if (SUCCEEDED(CoCreateInstance(CLSID_PolicyConfigClient, nullptr, CLSCTX_ALL,
-                                       __uuidof(IPolicyConfigVista), reinterpret_cast<void**>(&pcv))) && pcv) {
-            HRESULT h1 = pcv->SetDefaultEndpoint(deviceId.c_str(), eConsole);
-            pcv->SetDefaultEndpoint(deviceId.c_str(), eMultimedia);
-            pcv->SetDefaultEndpoint(deviceId.c_str(), eCommunications);
-            ok = SUCCEEDED(h1);
-            pcv->Release();
-        }
+        ok = SetDefaultAllRoles(deviceId);
     }
 
-    if (ok) RefreshDevices();
+    RefreshDevices();
     return ok;
+}
+
+bool IsSingleDeviceMode(DeviceKind kind) {
+    return LockOn(kind == DeviceKind::Mic ? eCapture : eRender);
+}
+
+bool SetSingleDeviceMode(DeviceKind kind, bool on) {
+    EDataFlow flow = (kind == DeviceKind::Mic) ? eCapture : eRender;
+    bool ok = true;
+    if (on) {
+        SaveRegString(ChosenValue(flow), GetDefaultId(flow));
+        SaveLockOn(flow, true);
+        ok = EnforceFlow(flow);
+        if (!ok) {
+            // Windows refused to hide devices: undo, so nothing is left half-done.
+            SaveLockOn(flow, false);
+            RestoreFlow(flow);
+        }
+    } else {
+        SaveLockOn(flow, false);
+        RestoreFlow(flow);
+        std::wstring chosen = LoadRegString(ChosenValue(flow));
+        if (!chosen.empty() && DeviceState(chosen) == DEVICE_STATE_ACTIVE) SetDefaultAllRoles(chosen);
+    }
+    RefreshDevices();
+    return ok;
+}
+
+void EnforceSingleDeviceMode() {
+    EnforceFlow(eRender);
+    EnforceFlow(eCapture);
+}
+
+void ReleaseSingleDeviceMode() {
+    RestoreFlow(eRender);
+    RestoreFlow(eCapture);
+}
+
+void RestoreAllHiddenDevices() {
+    SaveLockOn(eRender, false);
+    SaveLockOn(eCapture, false);
+    RestoreFlow(eRender);
+    RestoreFlow(eCapture);
 }
 
 void SetPinned(const std::wstring& deviceId, bool pinned) {

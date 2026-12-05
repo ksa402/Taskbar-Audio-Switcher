@@ -33,7 +33,9 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"
 Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
-Filename: "taskkill.exe"; Parameters: "/F /IM {#AppExeName}"; Flags: runhidden waituntilterminated
+Filename: "taskkill.exe"; Parameters: "/F /IM {#AppExeName}"; Flags: runhidden waituntilterminated; RunOnceId: "KillApp"
+; Bring back any speakers/microphones that "only one device" mode had hidden
+Filename: "{app}\{#AppExeName}"; Parameters: "--restore-devices"; Flags: runhidden waituntilterminated; RunOnceId: "RestoreDevices"
 
 [Code]
 // The app's host window is message-only, so Setup's automatic "close applications" step cannot
