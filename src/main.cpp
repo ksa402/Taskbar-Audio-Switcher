@@ -25,6 +25,7 @@ enum MenuId : UINT {
     ID_UPDATE_NOW = 90,
     ID_MANAGE_DEVICES = 100,
     ID_REORDER_MODE,
+    ID_MOVE_MODE,
     ID_SINGLE_MIC,
     ID_SINGLE_SPEAKER,
     ID_SHOW_LABELS,
@@ -197,6 +198,8 @@ void ShowContextMenu(POINT pt) {
                 ar ? L"إدارة السماعات والمايكات والاختصارات..." : L"Manage Speakers, Microphones && Labels...");
     AppendMenuW(m, MF_STRING | (audio::IsReorderMode() ? MF_CHECKED : 0), ID_REORDER_MODE,
                 ar ? L"وضع التحرير (سحب لترتيب الأيقونات)" : L"Edit mode (Drag to reorder)");
+    AppendMenuW(m, MF_STRING | (widget::IsMoveMode() ? MF_CHECKED : 0), ID_MOVE_MODE,
+                ar ? L"تحريك الأداة على شريط المهام (سحب)" : L"Edit mode (Drag to move widget)");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | (audio::IsSingleDeviceMode(DeviceKind::Mic) ? MF_CHECKED : 0), ID_SINGLE_MIC,
                 ar ? L"مايك واحد فقط لكل البرامج (إخفاء الباقي)" : L"Only one microphone for all apps (hide the rest)");
@@ -242,8 +245,13 @@ void ShowContextMenu(POINT pt) {
             picker_ui::Show(g_inst, g_hwnd, widget::AnchorScreenRect(), g_lightApps, g_lang);
             break;
         case ID_REORDER_MODE:
+            if (!audio::IsReorderMode()) widget::SetMoveMode(false);
             audio::SetReorderMode(!audio::IsReorderMode());
             widget::Refresh();
+            break;
+        case ID_MOVE_MODE:
+            if (!widget::IsMoveMode()) audio::SetReorderMode(false);
+            widget::SetMoveMode(!widget::IsMoveMode());
             break;
         case ID_SINGLE_MIC:
         case ID_SINGLE_SPEAKER: {
@@ -290,7 +298,7 @@ void ShowContextMenu(POINT pt) {
             break;
         case ID_CHECK_UPDATES:
             updater::CheckAsync(g_hwnd, WM_UPDATE_RESULT, L"ksa402/Taskbar-Audio-Switcher",
-                                kSettingsKey, 1, 0, 9, 3, true);
+                                kSettingsKey, 1, 0, 10, 3, true);
             break;
         case ID_LANG_EN:
             g_lang = AppLang::English;
@@ -387,7 +395,7 @@ LRESULT CALLBACK HostProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 picker_ui::RefreshIfOpen(g_lightApps, g_lang);
             } else if (wp == TIMER_UPDATE_CHECK) {
                 updater::CheckAsync(h, WM_UPDATE_RESULT, L"ksa402/Taskbar-Audio-Switcher",
-                                    kSettingsKey, 1, 0, 9, 3, false);
+                                    kSettingsKey, 1, 0, 10, 3, false);
             } else if (wp == TIMER_MIC_METER && g_showMicMeter) {
                 float peak = audio::GetDefaultMicPeak();
                 if (peak > g_smoothMicLevel) {
@@ -534,7 +542,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     SetTimer(g_hwnd, TIMER_UPDATE_CHECK, 24 * 60 * 60 * 1000, nullptr);
     if (g_showMicMeter) SetTimer(g_hwnd, TIMER_MIC_METER, 75, nullptr);
     updater::CheckAsync(g_hwnd, WM_UPDATE_RESULT, L"ksa402/Taskbar-Audio-Switcher",
-                        kSettingsKey, 1, 0, 9, 3, false);
+                        kSettingsKey, 1, 0, 10, 3, false);
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0)) {

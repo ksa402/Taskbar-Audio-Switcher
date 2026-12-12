@@ -1,5 +1,5 @@
 ﻿#define AppName "Taskbar Audio Switcher"
-#define AppVersion "1.0.9"
+#define AppVersion "1.0.10"
 #define AppExeName "AudioSwitcher.exe"
 
 [Setup]

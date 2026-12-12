@@ -19,6 +19,8 @@ void SetBackground(bool on);
 void SetShowLabels(bool on);
 void SetShowMicMeter(bool on);
 void SetMicLevel(float level);
+void SetMoveMode(bool on);
+bool IsMoveMode();
 bool Reposition();
 HWND LastClickedWnd();
 RECT AnchorScreenRect();
