@@ -416,7 +416,26 @@ void PaintBar(BarInstance& b) {
                     };
                     D2D1_ROUNDED_RECT card{ D2D1::RectF(0.0f, 0.0f, static_cast<float>(b.size.cx), static_cast<float>(barH)), r, r };
                     brush->SetColor(color(look.card, look.cardAlpha));
-                    rt->FillRoundedRectangle(card, brush);
+                    ID2D1BitmapBrush* glass = nullptr;
+                    if (const dock_glass::Picture* behind = dock_glass::Get(b.wnd)) {
+                        const UINT gw = static_cast<UINT>(b.size.cx), gh = static_cast<UINT>(barH);
+                        std::vector<DWORD> mixed(static_cast<size_t>(gw) * gh);
+                        for (UINT y = 0; y < gh; y++)
+                            for (UINT x = 0; x < gw; x++) {
+                                const COLORREF c = dock_host::Through(*behind, static_cast<int>(x), static_cast<int>(y), look);
+                                mixed[static_cast<size_t>(y) * gw + x] = 0xFF000000u | static_cast<DWORD>(GetRValue(c)) << 16 |
+                                                                         static_cast<DWORD>(GetGValue(c)) << 8 | GetBValue(c);
+                            }
+                        ID2D1Bitmap* picture = nullptr;
+                        if (SUCCEEDED(rt->CreateBitmap(D2D1::SizeU(gw, gh), mixed.data(), gw * 4,
+                                D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f),
+                                &picture)) && picture) {
+                            rt->CreateBitmapBrush(picture, &glass);
+                            picture->Release();
+                        }
+                    }
+                    rt->FillRoundedRectangle(card, glass ? static_cast<ID2D1Brush*>(glass) : brush);
+                    if (glass) glass->Release();
                     D2D1_ROUNDED_RECT edge{ D2D1::RectF(0.5f, 0.5f, b.size.cx - 0.5f, barH - 0.5f), r - 0.5f, r - 0.5f };
                     brush->SetColor(color(look.border, look.borderAlpha));
                     rt->DrawRoundedRectangle(edge, brush, 1.0f);
@@ -443,7 +462,11 @@ void PaintBar(BarInstance& b) {
                 for (int i = 0; i < static_cast<int>(b.slots.size()); i++) {
                     const auto& sl = b.slots[i];
                     bool hovered = (b.hoverIdx == i);
+                    // round like the card on the dock, square like the buttons beside it on the taskbar
                     float rad = static_cast<float>(px(5));
+                    if (dock_host::IsDock(b.taskbar))
+                        rad = static_cast<float>(dock_host::ItemRadius(px(dock_host::CardLook(g_systemLight).radius), barH, sl.rect.top,
+                                                                       sl.rect.right - sl.rect.left, sl.rect.bottom - sl.rect.top));
                     D2D1_ROUNDED_RECT rr{
                         D2D1::RectF(static_cast<float>(sl.rect.left), static_cast<float>(sl.rect.top),
                                     static_cast<float>(sl.rect.right), static_cast<float>(sl.rect.bottom)),
@@ -583,8 +606,8 @@ bool RepositionBar(BarInstance& b) {
             PaintBar(b);
         }
         const dock_host::Look look = dock_host::CardLook(g_systemLight);
-        dock_glass::Set(b.wnd, look.glass, MulDiv(look.radius, dockDpi, 96));
         taskbar_order::PlaceOnDock(b.taskbar, b.wnd, kClass, b.size);
+        if (dock_glass::Refresh(b.wnd, look.glass, MulDiv(8, dockDpi, 96))) PaintBar(b);
         return true;
     }
 
