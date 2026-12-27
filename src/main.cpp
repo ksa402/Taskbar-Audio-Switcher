@@ -8,6 +8,7 @@
 #include "audio.h"
 #include "picker_ui.h"
 #include "updater.h"
+#include "addon.h"
 #include "widget.h"
 #include "monitors.h"
 
@@ -140,7 +141,7 @@ bool AutostartEnabled() {
 }
 
 void SetAutostart(bool on) {
-    SaveBoolSetting(L"AutostartWanted", on);
+    SaveBoolSetting(addon::AutostartValue(ExePath()), on);
     HKEY k = nullptr;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, kRunKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
     if (on) {
@@ -162,7 +163,7 @@ void KeepAutostartEntry() {
     ULONGLONG now = GetTickCount64();
     if (last && now - last < 60000) return;
     last = now;
-    if (!LoadBoolSetting(L"AutostartWanted", true)) return;
+    if (!LoadBoolSetting(addon::AutostartValue(ExePath()), !addon::Installed(ExePath()))) return;
     wchar_t buf[MAX_PATH * 2]{};
     DWORD sz = sizeof(buf);
     if (RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, nullptr, buf, &sz) == ERROR_SUCCESS) {
@@ -472,6 +473,12 @@ int RunWatchdog(const wchar_t* pidText) {
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
+    // RustyFiles runs this before it removes the add-on: end the app and take back the start with Windows.
+    if (cmdLine && wcsstr(cmdLine, L"--uninstall")) {
+        addon::QuitRunning(FindWindowExW(HWND_MESSAGE, nullptr, kWndClass, nullptr), ExePath());
+        if (AutostartEnabled()) SetAutostart(false);
+        return 0;
+    }
     // Used by the uninstaller: switch every device single-device mode hid back on, then exit.
     if (cmdLine && wcsstr(cmdLine, L"--restore-devices")) {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -502,7 +509,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     g_widgetBackground = LoadBoolSetting(L"WidgetBackground", false);
     g_showLabels = LoadBoolSetting(L"ShowLabels", true);
     g_showMicMeter = LoadBoolSetting(L"ShowMicMeter", false);
-    if (LoadBoolSetting(L"AutostartWanted", true) && !AutostartEnabled()) {
+    if (LoadBoolSetting(addon::AutostartValue(ExePath()), !addon::Installed(ExePath())) && !AutostartEnabled()) {
         SetAutostart(true);
     }
     g_lightTaskbar = ReadPersonalizeBool(L"SystemUsesLightTheme", false);
