@@ -410,12 +410,12 @@ void PaintBar(BarInstance& b) {
                 if (dock_host::IsDock(b.taskbar)) {
                     // over the desktop picture: a card of its own, like the dock's islands
                     const dock_host::Look look = dock_host::CardLook(g_systemLight);
-                    const float r = static_cast<float>(std::min(px(dock_host::kCardRadius), barH / 2));
+                    const float r = static_cast<float>(std::min(px(look.radius), barH / 2));
                     auto color = [](COLORREF c, int a) {
                         return D2D1::ColorF(GetRValue(c) / 255.0f, GetGValue(c) / 255.0f, GetBValue(c) / 255.0f, a / 255.0f);
                     };
                     D2D1_ROUNDED_RECT card{ D2D1::RectF(0.0f, 0.0f, static_cast<float>(b.size.cx), static_cast<float>(barH)), r, r };
-                    brush->SetColor(color(look.card, dock_host::kCardAlpha));
+                    brush->SetColor(color(look.card, look.cardAlpha));
                     rt->FillRoundedRectangle(card, brush);
                     D2D1_ROUNDED_RECT edge{ D2D1::RectF(0.5f, 0.5f, b.size.cx - 0.5f, barH - 0.5f), r - 0.5f, r - 0.5f };
                     brush->SetColor(color(look.border, look.borderAlpha));
@@ -582,6 +582,8 @@ bool RepositionBar(BarInstance& b) {
             b.lastDpi = dockDpi;
             PaintBar(b);
         }
+        const dock_host::Look look = dock_host::CardLook(g_systemLight);
+        dock_glass::Set(b.wnd, look.glass, MulDiv(look.radius, dockDpi, 96));
         taskbar_order::PlaceOnDock(b.taskbar, b.wnd, kClass, b.size);
         return true;
     }

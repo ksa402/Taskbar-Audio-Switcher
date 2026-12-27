@@ -10,7 +10,7 @@ A lightweight, native Win32 C++ taskbar widget for Windows 10 & Windows 11 that 
 
 ## Idea & Features
 
-- **RustyFiles Dock**: When the [RustyFiles](https://github.com/gelenmedya/rustyfiles) dock replaces the Windows taskbar, the widget stands beside its clock island, in its theme and colours, and returns to the taskbar when the dock closes (bottom and top docks).
+- **RustyFiles Dock**: When the [RustyFiles](https://github.com/gelenmedya/rustyfiles) dock replaces the Windows taskbar, the widget stands beside its clock island, on the same see-through blurred glass, and returns to the taskbar when the dock closes (bottom and top docks).
 - **One-Click Default Switching**:
   - Pin as many speakers (`🎧`) and microphones (`🎤`) as you want directly onto the taskbar.
   - Click any pinned speaker or microphone to immediately make it the Windows default device (for Console, Multimedia, and Communications).
