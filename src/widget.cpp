@@ -8,6 +8,7 @@
 #include <uiautomation.h>
 #include <windowsx.h>
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
@@ -53,7 +54,9 @@ HINSTANCE g_inst = nullptr;
 HWND g_notify = nullptr;
 UINT g_clickMsg = 0;
 HWND g_lastClickedWnd = nullptr;
-bool g_light = false;
+bool g_light = false;       // what the widget is drawn for
+bool g_systemLight = false; // the Windows taskbar's theme
+unsigned g_lookRevision = 0;
 bool g_background = false;
 bool g_showLabels = true;
 bool g_showMicMeter = false;
@@ -302,12 +305,12 @@ void PaintBar(BarInstance& b) {
     if (!g_d2dFactory || !g_dwFactory) return;
 
     RECT tb{};
-    GetWindowRect(b.taskbar, &tb);
+    dock_host::BarRect(b.taskbar, &tb);
     int barH = tb.bottom - tb.top;
     if (barH <= 0) return;
 
     auto px = [&](int v) { return Px(b.taskbar, v); };
-    int padX = px(4);
+    int padX = px(dock_host::IsDock(b.taskbar) ? 8 : 4);
     int padY = px(4);
     int pillPadX = px(6);
     int gap = px(3);
@@ -404,7 +407,39 @@ void PaintBar(BarInstance& b) {
             ID2D1SolidColorBrush* brush = nullptr;
             rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &brush);
             if (brush) {
-                if (g_background) {
+                if (dock_host::IsDock(b.taskbar)) {
+                    // over the desktop picture: a card of its own, like the dock's islands
+                    const dock_host::Look look = dock_host::CardLook(g_systemLight);
+                    const float r = static_cast<float>(std::min(px(look.radius), barH / 2));
+                    auto color = [](COLORREF c, int a) {
+                        return D2D1::ColorF(GetRValue(c) / 255.0f, GetGValue(c) / 255.0f, GetBValue(c) / 255.0f, a / 255.0f);
+                    };
+                    D2D1_ROUNDED_RECT card{ D2D1::RectF(0.0f, 0.0f, static_cast<float>(b.size.cx), static_cast<float>(barH)), r, r };
+                    brush->SetColor(color(look.card, look.cardAlpha));
+                    ID2D1BitmapBrush* glass = nullptr;
+                    if (const dock_glass::Picture* behind = dock_glass::Get(b.wnd)) {
+                        const UINT gw = static_cast<UINT>(b.size.cx), gh = static_cast<UINT>(barH);
+                        std::vector<DWORD> mixed(static_cast<size_t>(gw) * gh);
+                        for (UINT y = 0; y < gh; y++)
+                            for (UINT x = 0; x < gw; x++) {
+                                const COLORREF c = dock_host::Through(*behind, static_cast<int>(x), static_cast<int>(y), look);
+                                mixed[static_cast<size_t>(y) * gw + x] = 0xFF000000u | static_cast<DWORD>(GetRValue(c)) << 16 |
+                                                                         static_cast<DWORD>(GetGValue(c)) << 8 | GetBValue(c);
+                            }
+                        ID2D1Bitmap* picture = nullptr;
+                        if (SUCCEEDED(rt->CreateBitmap(D2D1::SizeU(gw, gh), mixed.data(), gw * 4,
+                                D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f),
+                                &picture)) && picture) {
+                            rt->CreateBitmapBrush(picture, &glass);
+                            picture->Release();
+                        }
+                    }
+                    rt->FillRoundedRectangle(card, glass ? static_cast<ID2D1Brush*>(glass) : brush);
+                    if (glass) glass->Release();
+                    D2D1_ROUNDED_RECT edge{ D2D1::RectF(0.5f, 0.5f, b.size.cx - 0.5f, barH - 0.5f), r - 0.5f, r - 0.5f };
+                    brush->SetColor(color(look.border, look.borderAlpha));
+                    rt->DrawRoundedRectangle(edge, brush, 1.0f);
+                } else if (g_background) {
                     D2D1_ROUNDED_RECT bgRr{
                         D2D1::RectF(1.0f, static_cast<float>(padY - px(1)),
                                     static_cast<float>(b.size.cx - 1), static_cast<float>(barH - padY + px(1))),
@@ -427,7 +462,11 @@ void PaintBar(BarInstance& b) {
                 for (int i = 0; i < static_cast<int>(b.slots.size()); i++) {
                     const auto& sl = b.slots[i];
                     bool hovered = (b.hoverIdx == i);
+                    // round like the card on the dock, square like the buttons beside it on the taskbar
                     float rad = static_cast<float>(px(5));
+                    if (dock_host::IsDock(b.taskbar))
+                        rad = static_cast<float>(dock_host::ItemRadius(px(dock_host::CardLook(g_systemLight).radius), barH, sl.rect.top,
+                                                                       sl.rect.right - sl.rect.left, sl.rect.bottom - sl.rect.top));
                     D2D1_ROUNDED_RECT rr{
                         D2D1::RectF(static_cast<float>(sl.rect.left), static_cast<float>(sl.rect.top),
                                     static_cast<float>(sl.rect.right), static_cast<float>(sl.rect.bottom)),
@@ -558,6 +597,22 @@ void PaintBar(BarInstance& b) {
 
 bool RepositionBar(BarInstance& b) {
     if (!b.wnd || !IsWindow(b.wnd) || !b.taskbar || !IsWindow(b.taskbar)) return false;
+    if (dock_host::IsDock(b.taskbar)) {
+        RECT strip{};
+        if (!dock_host::BarRect(b.taskbar, &strip)) {  // the islands are hidden: so is the widget, until they are back
+            if (IsWindowVisible(b.wnd)) ShowWindow(b.wnd, SW_HIDE);
+            return true;
+        }
+        const int dockDpi = DpiFor(b.taskbar);
+        if (dockDpi != b.lastDpi || b.size.cy != strip.bottom - strip.top) {
+            b.lastDpi = dockDpi;
+            PaintBar(b);
+        }
+        const dock_host::Look look = dock_host::CardLook(g_systemLight);
+        taskbar_order::PlaceOnDock(b.taskbar, b.wnd, kClass, b.size);
+        if (dock_glass::Refresh(b.wnd, look.glass, MulDiv(8, dockDpi, 96))) PaintBar(b);
+        return true;
+    }
 
     RECT bar{};
     GetWindowRect(b.taskbar, &bar);
@@ -656,6 +711,26 @@ bool RepositionBar(BarInstance& b) {
     GetWindowRect(b.wnd, &after);
     if (!EqualRect(&before, &after)) taskbar_order::BroadcastReflow();  // the widgets after this one follow at once
     return true;
+}
+
+// On the dock the widget follows RustyFiles' theme and colours, on a taskbar the Windows theme.
+void FollowLook(bool repaint) {
+    bool onDock = false;
+    for (auto& bar : g_bars) onDock = onDock || dock_host::IsDock(bar->taskbar);
+    bool light = g_systemLight;
+    if (onDock) {
+        const dock_host::Look look = dock_host::CardLook(g_systemLight);
+        light = look.light;
+        if (look.revision != g_lookRevision) repaint = true;
+        g_lookRevision = look.revision;
+    }
+    if (light == g_light && !repaint) return;
+    g_light = light;
+    for (auto& bar : g_bars) {
+        ApplyTipTheme(bar->tip);
+        PaintBar(*bar);
+        RepositionBar(*bar);
+    }
 }
 
 UINT_PTR g_moveIdleTimer = 0;
@@ -794,6 +869,8 @@ LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 PaintBar(*b);
             }
             return 0;
+        case WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE;
         case WM_RBUTTONUP:
             if (b) {
                 g_lastClickedWnd = h;
@@ -817,20 +894,24 @@ void AttachToTaskbar(HWND taskbar, bool isPrimary) {
     for (const auto& existing : g_bars) {
         if (existing->taskbar == taskbar) return;
     }
+    if (!IsWindowVisible(taskbar)) return;
 
     auto b = std::make_unique<BarInstance>();
     b->taskbar = taskbar;
     b->isPrimary = isPrimary;
-    b->rebar = isPrimary ? FindWindowExW(taskbar, nullptr, L"ReBarWindow32", nullptr) : nullptr;
+    b->rebar = (isPrimary && !dock_host::IsDock(taskbar)) ? FindWindowExW(taskbar, nullptr, L"ReBarWindow32", nullptr) : nullptr;
     b->lastDpi = DpiFor(taskbar);
 
-    b->wnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kClass, L"", WS_POPUP,
+    const bool dock = dock_host::IsDock(taskbar);
+    b->wnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | (dock ? WS_EX_NOACTIVATE : 0), kClass, L"", WS_POPUP,
                              0, 0, 64, 40, nullptr, nullptr, g_inst, nullptr);
     if (!b->wnd) return;
 
     SetWindowLongPtrW(b->wnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(b.get()));
-    SetParent(b->wnd, taskbar);
-    SetWindowLongPtrW(b->wnd, GWL_STYLE, (GetWindowLongPtrW(b->wnd, GWL_STYLE) & ~WS_POPUP) | WS_CHILD | WS_VISIBLE);
+    if (!dock) {
+        SetParent(b->wnd, taskbar);
+        SetWindowLongPtrW(b->wnd, GWL_STYLE, (GetWindowLongPtrW(b->wnd, GWL_STYLE) & ~WS_POPUP) | WS_CHILD | WS_VISIBLE);
+    }
 
     b->tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
                              WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
@@ -843,7 +924,7 @@ void AttachToTaskbar(HWND taskbar, bool isPrimary) {
         SendMessageW(b->tip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&ti));
     }
 
-    if (isPrimary) WatchWidgetsButton(taskbar);
+    if (isPrimary && !dock) WatchWidgetsButton(taskbar);
     PaintBar(*b);
     RepositionBar(*b);
     g_bars.push_back(std::move(b));
@@ -860,9 +941,10 @@ BOOL CALLBACK EnumSecondaryProc(HWND hwnd, LPARAM lp) {
 // Taskbars the widget should be on: all of them, or only the one on the screen the user picked.
 std::vector<std::pair<HWND, bool>> WantedTaskbars() {
     std::vector<std::pair<HWND, bool>> list;
-    HWND primary = FindWindowW(L"Shell_TrayWnd", nullptr);
+    HWND primary = dock_host::PrimaryTaskbar();
     if (primary) list.push_back({ primary, true });
     EnumWindows(EnumSecondaryProc, reinterpret_cast<LPARAM>(&list));
+    dock_host::AddDocks(list);
     monitors::Filter(list);
     return list;
 }
@@ -876,7 +958,7 @@ bool Create(HINSTANCE inst, HWND notifyWnd, UINT clickMsg, bool lightTheme) {
     g_inst = inst;
     g_notify = notifyWnd;
     g_clickMsg = clickMsg;
-    g_light = lightTheme;
+    g_systemLight = g_light = lightTheme;
 
     static bool reg = false;
     if (!reg) {
@@ -889,7 +971,7 @@ bool Create(HINSTANCE inst, HWND notifyWnd, UINT clickMsg, bool lightTheme) {
         if (!reg) return false;
     }
 
-    if (!FindWindowW(L"Shell_TrayWnd", nullptr)) return false;
+    dock_host::Watch([] { Reposition(); });
     for (const auto& t : WantedTaskbars()) AttachToTaskbar(t.first, t.second);
     return !g_bars.empty();
 }
@@ -923,12 +1005,8 @@ void SetLanguage(AppLang lang) {
 }
 
 void SetLightTheme(bool light) {
-    g_light = light;
-    for (auto& b : g_bars) {
-        ApplyTipTheme(b->tip);
-        PaintBar(*b);
-        RepositionBar(*b);
-    }
+    g_systemLight = light;
+    FollowLook(true);
 }
 
 void SetUpdateAvailable(const std::wstring& version) {
@@ -966,13 +1044,17 @@ void SetShowMicMeter(bool on) {
 }
 
 void SetMicLevel(float level) {
-    g_micLevel = std::clamp(level, 0.0f, 1.0f);
+    // The meter is some 30 pixels high: a change it cannot show is not worth drawing the whole widget again.
+    level = std::round(std::clamp(level, 0.0f, 1.0f) * 16.0f) / 16.0f;
+    if (level == g_micLevel) return;
+    g_micLevel = level;
     for (auto& b : g_bars) {
-        PaintBar(*b);
+        if (!dock_host::IsDock(b->taskbar) || IsWindowVisible(b->wnd)) PaintBar(*b);
     }
 }
 
 bool Reposition() {
+    dock_host::Watch([] { Reposition(); });
     auto wanted = WantedTaskbars();
     auto isWanted = [&](HWND tb) {
         for (const auto& t : wanted) {
@@ -992,6 +1074,7 @@ bool Reposition() {
     for (auto& b : g_bars) {
         RepositionBar(*b);
     }
+    FollowLook(false);
     return Alive();
 }
 
